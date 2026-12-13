@@ -296,6 +296,9 @@ class DesktopSearchField extends HookConsumerWidget {
                     child: Material(
                       color: scheme.surfaceContainer,
                       elevation: BrandColors.of(context).flat ? 0 : 8,
+                      shadowColor: BrandColors.of(context).flat
+                          ? Colors.transparent
+                          : null,
                       clipBehavior: Clip.antiAlias,
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(12),

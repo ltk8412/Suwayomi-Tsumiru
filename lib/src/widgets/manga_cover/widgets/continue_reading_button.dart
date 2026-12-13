@@ -26,11 +26,14 @@ class ContinueReadingButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final scheme = context.theme.colorScheme;
+    final flat = BrandColors.of(context).flat;
     return Material(
-      color: scheme.primaryContainer.withValues(alpha: 0.9),
+      color: flat
+          ? scheme.primaryContainer
+          : scheme.primaryContainer.withValues(alpha: 0.9),
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
       clipBehavior: Clip.antiAlias,
-      elevation: BrandColors.of(context).flat ? 0 : 2,
+      elevation: flat ? 0 : 2,
       child: InkWell(
         onTap: onPressed,
         child: SizedBox.square(

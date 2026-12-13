@@ -28,6 +28,7 @@ import '../../../../../widgets/server_image.dart';
 import '../../../../offline/data/offline_repository.dart';
 import '../../../../offline/presentation/series_offline_button.dart';
 import '../../../../settings/presentation/appearance/widgets/manga_thumbnail_backdrop/manga_thumbnail_backdrop_tile.dart';
+import '../../../../settings/presentation/appearance/widgets/show_series_rating/show_series_rating_tile.dart';
 import '../../../../tracking/presentation/hub/track_sheet.dart';
 import '../../../domain/manga/manga_model.dart';
 import '../../manga_thumbnail_viewer/cover_viewer.dart';
@@ -120,49 +121,6 @@ class MangaDescription extends HookConsumerWidget {
   final AsyncCallback onMigrate;
   final AsyncCallback removeMangaFromLibrary;
   final AsyncCallback addMangaToLibrary;
-
-  /// With no source realUrl, opens the server WebUI directly; otherwise offers both.
-  static void openInBrowser(
-    BuildContext context,
-    WidgetRef ref,
-    MangaDto manga,
-  ) {
-    final toast = ref.read(toastProvider);
-    final serverUrl = serverMangaWebUrl(ref, manga.id);
-    if (manga.realUrl.isBlank) {
-      if (serverUrl != null) launchUrlInWeb(context, serverUrl, toast);
-      return;
-    }
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (sheetContext) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(FluentIcons.globe_24_regular),
-              title: Text(sheetContext.l10n.openSourceInBrowser),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                launchUrlInWeb(context, manga.realUrl ?? '', toast);
-              },
-            ),
-            ListTile(
-              leading: const Icon(FluentIcons.server_24_regular),
-              title: Text(sheetContext.l10n.openOnServer),
-              onTap: () {
-                Navigator.pop(sheetContext);
-                if (serverUrl != null) {
-                  launchUrlInWeb(context, serverUrl, toast);
-                }
-              },
-            ),
-          ],
-        ),
-      ),
-      sheetAnimationStyle: context.motionStyle,
-    );
-  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -359,82 +317,81 @@ class MangaDescription extends HookConsumerWidget {
         else
           Stack(
             children: [
-              if (showBackdrop && manga.displayCoverUrl.isNotBlank)
+              if (!BrandColors.of(context).flat)
                 Positioned.fill(
-                  child: ClipRect(
-                    child: ImageFiltered(
-                      imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                      child: ColorFiltered(
-                        colorFilter: BrandColors.of(context).neutral
-                            ? const ColorFilter.matrix(<double>[
-                                0.2126,
-                                0.7152,
-                                0.0722,
-                                0,
-                                0,
-                                0.2126,
-                                0.7152,
-                                0.0722,
-                                0,
-                                0,
-                                0.2126,
-                                0.7152,
-                                0.0722,
-                                0,
-                                0,
-                                0,
-                                0,
-                                0,
-                                1,
-                                0,
-                              ])
-                            : const ColorFilter.mode(
-                                Colors.transparent,
-                                BlendMode.dst,
+                  child: RepaintBoundary(
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        if (manga.displayCoverUrl.isNotBlank)
+                          ClipRect(
+                            child: ImageFiltered(
+                              imageFilter: ImageFilter.blur(
+                                sigmaX: 4.5,
+                                sigmaY: 4.5,
                               ),
-                        child: ServerImage(
-                          imageUrl: manga.displayCoverUrl,
-                          fallbackImageUrl: manga.thumbnailUrl,
-                          coverVersion: manga.coverVersion,
-                          fallbackCoverVersion:
-                              manga.thumbnailUrlLastFetched,
-                          fit: BoxFit.cover,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              if (showBackdrop)
-              Positioned.fill(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: [
-                        cs.primary.withValues(alpha: 0.30),
-                        surface.withValues(alpha: 0.55),
+                              child: ColorFiltered(
+                                colorFilter:
+                                    BrandColors.of(context).neutral
+                                        ? const ColorFilter.matrix(<double>[
+                                            0.15945, 0.5364, 0.05415, 0, 0,
+                                            0.15945, 0.5364, 0.05415, 0, 0,
+                                            0.15945, 0.5364, 0.05415, 0, 0,
+                                            0, 0, 0, 1, 0,
+                                          ])
+                                        : const ColorFilter.matrix(<double>[
+                                            0.75, 0, 0, 0, 0,
+                                            0, 0.75, 0, 0, 0,
+                                            0, 0, 0.75, 0, 0,
+                                            0, 0, 0, 1, 0,
+                                          ]),
+                                child: ServerImage(
+                                  imageUrl: manga.displayCoverUrl,
+                                  fallbackImageUrl: manga.thumbnailUrl,
+                                  coverVersion: manga.coverVersion,
+                                  fallbackCoverVersion:
+                                      manga.thumbnailUrlLastFetched,
+                                  memCacheWidth: 360,
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                            ),
+                          ),
+                        for (final (begin, end, stop) in const [
+                          (
+                            Alignment.bottomCenter,
+                            Alignment.topCenter,
+                            1.0,
+                          ),
+                          (
+                            Alignment.centerLeft,
+                            Alignment.centerRight,
+                            0.5,
+                          ),
+                          (Alignment.topCenter, Alignment.bottomCenter, 0.5),
+                          (
+                            Alignment.centerRight,
+                            Alignment.centerLeft,
+                            0.5,
+                          ),
+                        ])
+                          DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: begin,
+                                end: end,
+                                colors: [
+                                  surface,
+                                  surface.withValues(alpha: 0),
+                                ],
+                                stops: [0, stop],
+                              ),
+                            ),
+                          ),
                       ],
                     ),
                   ),
                 ),
-              ),
-              if (showBackdrop)
-              Positioned.fill(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        surface.withValues(alpha: 0.10),
-                        surface.withValues(alpha: 0.70),
-                        surface,
-                      ],
-                    ),
-                  ),
-                ),
-              ),
               if (twoColumn)
                 SeriesHeader(
                   manga: manga,
@@ -544,7 +501,11 @@ class MangaDescription extends HookConsumerWidget {
                                 case 'migrate':
                                   await onMigrate();
                                 case 'web':
-                                  openInBrowser(context, ref, manga);
+                                  openServerWebView(
+                                    context,
+                                    ref,
+                                    manga.realUrl,
+                                  );
                               }
                             },
                             itemBuilder: (context) => [
@@ -562,13 +523,14 @@ class MangaDescription extends HookConsumerWidget {
                                   label: context.l10n.migrate,
                                 ),
                               ),
-                              PopupMenuItem(
-                                value: 'web',
-                                child: ChapterMenuRow(
-                                  icon: FluentIcons.globe_24_regular,
-                                  label: context.l10n.webView,
+                              if (manga.realUrl.isNotBlank)
+                                PopupMenuItem(
+                                  value: 'web',
+                                  child: ChapterMenuRow(
+                                    icon: FluentIcons.globe_24_regular,
+                                    label: context.l10n.webView,
+                                  ),
                                 ),
-                              ),
                             ],
                             child: MangaActionButton(
                               icon: const Icon(FluentIcons.more_horizontal_24_regular),
@@ -585,7 +547,8 @@ class MangaDescription extends HookConsumerWidget {
             );
           },
         ),
-        if (!twoColumn) MangaRatingBar(mangaId: manga.id),
+        if (!twoColumn && ref.watch(showSeriesRatingProvider).ifNull(true))
+          MangaRatingBar(mangaId: manga.id),
         if (expansion == null)
           descriptionSection(expanded, true)
         else
@@ -698,30 +661,31 @@ class MangaDescriptionBody extends StatelessWidget {
                   ),
                 ),
               ),
-              PositionedDirectional(
-                start: 0,
-                end: 0,
-                bottom: 0,
-                height: lineHeight,
-                child: IgnorePointer(
-                  child: DecoratedBox(
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [
-                          context.theme.scaffoldBackgroundColor.withValues(
-                            alpha: 0,
-                          ),
-                          context.theme.scaffoldBackgroundColor.withValues(
-                            alpha: .9,
-                          ),
-                        ],
-                        begin: Alignment.topCenter,
-                        end: Alignment.bottomCenter,
+              if (!BrandColors.of(context).flat)
+                PositionedDirectional(
+                  start: 0,
+                  end: 0,
+                  bottom: 0,
+                  height: lineHeight,
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          colors: [
+                            context.theme.scaffoldBackgroundColor.withValues(
+                              alpha: 0,
+                            ),
+                            context.theme.scaffoldBackgroundColor.withValues(
+                              alpha: .9,
+                            ),
+                          ],
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
             ],
           ),
         if (showToggle)

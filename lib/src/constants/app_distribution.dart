@@ -7,3 +7,8 @@ const isGooglePlayBuild = bool.fromEnvironment(
 /// do not apply to this fork. Re-enable (and repoint the release URLs in
 /// `constants/urls.dart` at this fork) once we publish our own releases.
 const appUpdateChecksEnabled = false;
+
+const isSelfUpdateBuild = bool.fromEnvironment(
+  'TSUMIRU_SELF_UPDATE',
+  defaultValue: false,
+);

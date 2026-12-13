@@ -12,6 +12,127 @@ http.Request _graphqlRequest(String query) =>
       ..body = jsonEncode({'query': query, 'variables': <String, dynamic>{}});
 
 void main() {
+  group('TimeoutHttpClient.resolveUrl', () {
+    test('sends each request to the address current when it is sent', () async {
+      var active = Uri.parse('http://lan:4567/api/graphql');
+      final seen = <Uri>[];
+      final client = TimeoutHttpClient(
+        const Duration(seconds: 5),
+        resolveUrl: (_) async => active,
+        inner: MockClient((request) async {
+          seen.add(request.url);
+          return http.Response('{}', 200);
+        }),
+      );
+      await client.send(_graphqlRequest('query { a }'));
+      active = Uri.parse('https://ext/api/graphql');
+      await client.send(_graphqlRequest('mutation { b }'));
+      expect(seen, [
+        Uri.parse('http://lan:4567/api/graphql'),
+        Uri.parse('https://ext/api/graphql'),
+      ]);
+    });
+
+    test('moves an unsent upload with its files and fields', () async {
+      late http.BaseRequest sent;
+      var body = '';
+      final client = TimeoutHttpClient(
+        const Duration(seconds: 5),
+        resolveUrl: (_) async => Uri.parse('https://ext/api/graphql'),
+        inner: MockClient.streaming((request, bodyStream) async {
+          sent = request;
+          body = await utf8.decodeStream(bodyStream);
+          return http.StreamedResponse(Stream.value(<int>[]), 200);
+        }),
+      );
+      final upload = http.MultipartRequest('POST', Uri.parse('http://lan/api'))
+        ..fields['operations'] = 'ops'
+        ..files.add(http.MultipartFile.fromString('backup', 'payload'));
+      expect((await client.send(upload)).statusCode, 200);
+      expect(sent.url, Uri.parse('https://ext/api/graphql'));
+      expect(body, allOf(contains('ops'), contains('payload')));
+    });
+  });
+
+  group('TimeoutHttpClient failover', () {
+    const lan = 'http://lan:4567/api/graphql';
+    const external = 'https://ext/api/graphql';
+
+    http.Request libraryRequest(String url) =>
+        http.Request('POST', Uri.parse(url))
+          ..body = jsonEncode({'query': '{ library { id } }'});
+
+    test(
+      'a request that failed over still gives up when the network is gone',
+      () async {
+        // Every network is lost: the LAN request fails over to the external
+        // address, which fails too. It used to retry without end.
+        final sent = <String>[];
+        var failovers = 0;
+        final client = TimeoutHttpClient(
+          const Duration(seconds: 5),
+          retries: 2,
+          retryDelay: Duration.zero,
+          onConnectionFailure: (_) async {
+            failovers++;
+            return Uri.parse(external);
+          },
+          inner: MockClient((request) async {
+            sent.add(request.url.toString());
+            throw http.ClientException('Failed host lookup');
+          }),
+        );
+        await expectLater(
+          client.send(libraryRequest(lan)),
+          throwsA(isA<http.ClientException>()),
+        );
+        expect(sent, [lan, external, external, external]);
+        expect(failovers, 1);
+      },
+    );
+
+    test('the failover replays once even with retries disabled', () async {
+      final sent = <String>[];
+      final client = TimeoutHttpClient(
+        const Duration(seconds: 5),
+        onConnectionFailure: (_) async => Uri.parse(external),
+        inner: MockClient((request) async {
+          sent.add(request.url.toString());
+          if (request.url.toString() == lan) {
+            throw http.ClientException('Connection refused');
+          }
+          return http.Response('{}', 200);
+        }),
+      );
+      expect((await client.send(libraryRequest(lan))).statusCode, 200);
+      expect(sent, [lan, external]);
+    });
+
+    test('a failover to the same address is an ordinary retry', () async {
+      var sends = 0;
+      var failovers = 0;
+      final client = TimeoutHttpClient(
+        const Duration(seconds: 5),
+        retries: 1,
+        retryDelay: Duration.zero,
+        onConnectionFailure: (request) async {
+          failovers++;
+          return request.url;
+        },
+        inner: MockClient((request) async {
+          sends++;
+          throw http.ClientException('Connection refused');
+        }),
+      );
+      await expectLater(
+        client.send(libraryRequest(external)),
+        throwsA(isA<http.ClientException>()),
+      );
+      expect(sends, 2);
+      expect(failovers, 1);
+    });
+  });
+
   group('TimeoutHttpClient', () {
     test('multipart uploads send, but a multipart timeout and a mutation '
         'timeout are not retried', () async {

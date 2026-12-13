@@ -13,10 +13,10 @@ import 'package:riverpod_annotation/riverpod_annotation.dart';
 
 import '../../../constants/app_sizes.dart';
 import '../../../routes/router_config.dart';
+import '../../../utils/theme/brand.dart';
 import '../../extensions/custom_extensions.dart';
 import '../../motion/reduce_motion.dart';
 import '../../network/graphql_errors.dart';
-import '../../theme/brand.dart';
 
 part 'toast.g.dart';
 

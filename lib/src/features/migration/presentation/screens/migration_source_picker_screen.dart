@@ -13,6 +13,7 @@ import '../../../../constants/app_sizes.dart';
 import '../../../../constants/enum.dart';
 import '../../../../routes/router_config.dart';
 import '../../../../utils/extensions/custom_extensions.dart';
+import '../../../../utils/motion/reduce_motion.dart';
 import '../../../../widgets/app_progress.dart';
 import '../../../../widgets/desktop/desktop_page_frame.dart';
 import '../../../../widgets/desktop/desktop_top_bar.dart';
@@ -130,6 +131,7 @@ class MigrationSourcePickerBody extends HookConsumerWidget {
                     Expanded(
                       child: DesktopToolbarBox(
                         child: PopupMenuButton<MigrationSourceSort>(
+                          popUpAnimationStyle: context.motionStyle,
                           tooltip: l10n.migrationSortMode,
                           initialValue: preferences.sort,
                           onSelected: setSort,
@@ -526,22 +528,10 @@ class MigrationSourceMangaScreen extends HookConsumerWidget {
             )
           : null,
     );
-    if (!topBar) return scaffold;
-    if (selecting) {
-      return TopBarSlot(
-        slotKey: 'selection',
-        content: DesktopTitleSlot(
-          leading: closeSelection,
-          title: title,
-          actions: actions,
-        ),
-        minWidth: titleTopBarSlotMinWidth(actions.length),
-        child: scaffold,
-      );
-    }
     return titleTopBarSlot(
       topBar: topBar,
-      leading: detailNavigationBackButton(context),
+      slotKey: selecting ? 'selection' : 'default',
+      leading: selecting ? closeSelection : detailNavigationBackButton(context),
       title: title,
       actions: actions,
       child: scaffold,

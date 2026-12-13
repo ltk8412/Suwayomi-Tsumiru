@@ -47,6 +47,12 @@ enum DBKeys {
   showNSFW(true),
   showRecommendations(true),
   recommendsInOverflow(false),
+  showSeriesRating(true),
+  showNavUpdates(true),
+  showNavHistory(false),
+  showNavDownloads(true),
+  alwaysShowNavLabels(true),
+  startScreen(StartScreen.library),
   mangaThumbnailBackdrop(null),
   downloadedBadge(false),
   onDeviceBadge(true),
@@ -80,6 +86,8 @@ enum DBKeys {
   updatesFilterUnread(null),
   updatesFilterStarted(null),
   updatesFilterBookmarked(null),
+  updatesFilterCategoriesInclude(<String>[]),
+  updatesFilterCategoriesExclude(<String>[]),
   updatesGroupingMode(null),
   updatesDisplayMode(null),
   upcomingView(null),
@@ -95,10 +103,13 @@ enum DBKeys {
   chapterDisplay(ChapterDisplay.sourceTitle),
   libraryDisplayMode(DisplayMode.grid),
   sourceDisplayMode(DisplayMode.grid),
+  // Which paged layout the entry surfaces render with; default is the fork's pages.
+  entryPagingStyle(EntryPagingStyle.tsumiruPages),
   globalSearchSourceFilter(GlobalSearchSourceFilter.pinned),
-  gridMangaCoverMinWidth(128.0),
+  gridMangaCoverMinWidth(null),
   readerOverlay(false),
   readerFeedbackToasts(true),
+  readerLoadAheadOnlyOverWifi(true),
   volumeTap(true),
   volumeTapInvert(false),
   keepScreenOn(false),
@@ -153,6 +164,10 @@ enum DBKeys {
   localDownloadProtectionWindow(false),
   // Applies only to phones.
   forcePortrait(false),
+  // Hides the status bar on tablets and unfolded phones held upright.
+  hideStatusBarLargePortrait(false),
+  navigationSide(NavigationSide.system),
+  checkForUpdatesOnLaunch(true),
   dismissedUpdateVersion(''),
   lastSeenServerVersion(''),
   webUIVersion(null),
@@ -164,6 +179,8 @@ enum DBKeys {
   libraryLandscapeColumns(0),
   // Hides only the tab bar; pages remain swipeable.
   categoryTabs(true),
+  showAllCategoryTab(true),
+  allCategoryLibraryMeta('{}'),
   // Section headers: true uses one continuous scroll; false uses a page per section.
   sectionHeadersShowAllCategories(false),
   showHiddenCategories(false),
@@ -213,6 +230,7 @@ enum DBKeys {
   invertDoublePages(false),
   offsetDoublePages(false),
   cropBorders(false),
+  // Platform default: see splitTallImagesDefault.
   splitTallImages(true),
   smallerTapZones(false),
   // Seeded from the global navigation keys on upgrade.
@@ -259,13 +277,16 @@ enum DBKeys {
   colorFilterBlendMode(ColorFilterBlendMode.defaultBlend),
   grayscale(false),
   invertedColors(false),
-  // Single toggle that applies e-ink settings, forces the e-ink theme and
-  // disables the settings it manages while on.
   einkMode(false),
   einkSuggestionDismissed(false),
   // Null until the first reflection probe; then persists success/failure so
   // launches never re-probe.
-  einkNativeRefreshAvailable(null);
+  einkNativeRefreshAvailable(null),
+  einkDevice(''),
+  einkSnapshot(null),
+  einkDetectionDone(false),
+  einkOffer(false),
+  showUpdatesBadge(true);
 
   const DBKeys(this.initial);
 

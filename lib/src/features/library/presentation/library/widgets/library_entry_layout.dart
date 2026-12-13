@@ -10,7 +10,7 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import '../../../../../constants/app_sizes.dart';
 import '../../../../../constants/db_keys.dart';
 import '../../../../../constants/enum.dart';
-import '../../../../../utils/entry_pagination.dart';
+import '../../../../../widgets/entry_paging/entry_pagination.dart';
 import '../../../../../widgets/manga_cover/providers/manga_cover_providers.dart';
 import '../../../../settings/presentation/appearance/widgets/grid_cover_width_slider/grid_cover_width_slider.dart';
 import '../controller/library_controller.dart';
@@ -34,9 +34,10 @@ import '../controller/library_controller.dart';
   final listScale =
       ref.watch(libraryListScaleProvider) ??
       DBKeys.listScale.initial as double;
-  final gridWidth =
-      ref.watch(gridMinWidthProvider) ??
-      DBKeys.gridMangaCoverMinWidth.initial as double;
+  // Same resolution `LibraryMangaSliver` uses so the window matches the
+  // rendered tiles: `gridMangaCoverMinWidth` no longer carries a fixed
+  // default, the shell width does.
+  final gridWidth = watchGridCoverMinWidth(context, ref);
   final isLandscape =
       MediaQuery.orientationOf(context) == Orientation.landscape;
   final fixedCols =

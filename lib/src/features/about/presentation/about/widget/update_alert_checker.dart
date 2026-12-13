@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:go_router/go_router.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:pub_semver/pub_semver.dart';
 
 import '../../../../../constants/urls.dart';
 import '../../../../../global_providers/global_providers.dart';
@@ -14,9 +15,25 @@ import '../../../../../utils/motion/reduce_motion.dart';
 import '../../../../account/data/account_providers.dart';
 import '../../../../settings/presentation/server/data/web_interface_repository.dart';
 import '../../../data/about_repository.dart';
+import '../../../data/hosted_web_update.dart';
 import '../../../data/server_update_alerts_repository.dart';
 import '../../../domain/server_update/server_update.dart';
 import 'update_alert_dialog.dart';
+
+bool isNewerServerVersion(String? candidate, String? current) {
+  if (candidate == null || current == null) return false;
+  try {
+    final next = Version.parse(
+      candidate.startsWith('v') ? candidate.substring(1) : candidate,
+    );
+    final running = Version.parse(
+      current.startsWith('v') ? current.substring(1) : current,
+    );
+    return next.compareTo(running) > 0;
+  } on FormatException {
+    return false;
+  }
+}
 
 class UpdateAlertChecker {
   UpdateAlertChecker(this.context, this.container);
@@ -71,8 +88,6 @@ class UpdateAlertChecker {
     if (!_valid || _busy) return;
     _busy = true;
     try {
-      await container.read(startupWebRevisionProvider.future);
-      if (!_valid) return;
       if (check && _canManage) {
         await serverReminder.checked();
       }
@@ -90,10 +105,13 @@ class UpdateAlertChecker {
         required void Function(String) store,
       }) async {
         if (current.isBlank) return;
+        // Record the version before showing it: the shell recreates this
+        // checker while account access settles, and a recreated checker, or a
+        // restart with the dialog still open, must not show it again.
+        store(current);
         if (previous.isNotBlank && previous != current && inform) {
           await _open(dialog);
         }
-        if (_valid) store(current);
       }
 
       if (about != null) {
@@ -111,7 +129,7 @@ class UpdateAlertChecker {
         );
       }
       if (!_valid) return;
-      final hosted = container.read(serverHostedWebProvider);
+      final hosted = container.read(hostedWebProvider);
       final repository = container.read(webInterfaceRepositoryProvider);
       final installed = hosted ? await repository.installed() : null;
       final changelog = installed?.channel == Enum$WebUIChannel.STABLE
@@ -157,11 +175,13 @@ class UpdateAlertChecker {
           settings.informAvailableUpdate &&
           about != null &&
           (update?.tag).isNotBlank &&
-          update!.tag != about.version &&
+          isNewerServerVersion(update!.tag, about.version) &&
           update.url != null &&
           serverReminder.show(update.tag!) &&
           GoRouter.of(context).routeInformationProvider.value.uri.path !=
               const AboutRoute().location) {
+        // Snooze on display for the same reason; Ignore still overrides it.
+        await serverReminder.remindLater();
         await _open(
           UpdateAlertDialog(
             info: l10n.serverVersionAvailable(
@@ -179,6 +199,7 @@ class UpdateAlertChecker {
           checkWeb &&
           webUpdate?.updateAvailable == true &&
           webReminder.show(webUpdate!.tag)) {
+        await webReminder.remindLater();
         await _open(
           UpdateAlertDialog(
             info: l10n.tsumiruVersionAvailable(

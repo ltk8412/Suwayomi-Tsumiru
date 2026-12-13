@@ -38,6 +38,7 @@ Future<bool> runNewChapterCheck() async {
   // Each WorkManager isolate needs its own diagnostic sink.
   final crashLogPath = await initCrashLog();
   setDiagnosticSink((line) => writeCrashLog(crashLogPath, line));
+  setDetailedDiagnostics(detailedCrashLogEnabled(crashLogPath));
   // Load the seal key before reading encrypted token records.
   await RecordSeal.load(kSecureStorage);
 
@@ -53,20 +54,30 @@ Future<bool> runNewChapterCheck() async {
   }
 
   final catchupStore = await CatchupStateStore.open();
+  // A launch has not verified the server yet, or the app closed before it
+  // could: offline downloads wait for a launch that does. New-chapter and
+  // update notifications still run.
+  final launchHold = catchupStore.launchHold;
   recordDiagnostic(
     '[${DateTime.now().toIso8601String()}] offline-worker: check-started '
     'newChapters=${config.newChaptersEnabled} catchup=${catchupStore.enabled} '
     'appUpdates=${config.appUpdatesEnabled} '
-    'extUpdates=${config.extensionUpdatesEnabled}\n',
+    'extUpdates=${config.extensionUpdatesEnabled}'
+    '${launchHold ? ' downloads=held reason=launch-hold' : ''}\n',
   );
 
   final l10n = lookupAppLocalizations(_deviceLocale());
   final notifier = LocalNotificationService();
   await notifier.init(onBackgroundTap: notificationActionCallback);
   // Resolve reachability for this network; identity remains tied to the foreground-verified address.
-  final endpoint = await config.endpoint.forThisNetwork(source: 'worker');
+  final endpoint = await config.endpoint.forThisNetwork(
+    source: 'worker',
+    customHeaders: token.extraHeaders,
+  );
   final client = NotificationBackgroundClient(
     endpoint: endpoint,
+    // Cover cache keys follow the app's own address, not this network's.
+    cacheEndpoint: config.endpoint,
     record: token,
     broker: _brokerFor(endpoint, token),
     isCancelled: () =>
@@ -107,7 +118,8 @@ Future<bool> runNewChapterCheck() async {
   if (notificationPolicy && config.newChaptersEnabled) {
     ok = await runNewChapters(store, config, client, notifier, l10n);
   }
-  if (catchupStore.enabled &&
+  if (!launchHold &&
+      catchupStore.enabled &&
       !catchupStore.paused &&
       config.catalogServerId != null &&
       !catchupStore.downloadPermissionPaused(config.catalogServerId!) &&
@@ -115,7 +127,8 @@ Future<bool> runNewChapterCheck() async {
       (!(catchupStore.readSpec()?.wifiOnly ?? true) || unmetered)) {
     ok = await _runDownloadResolution(catchupStore, config, client) && ok;
   }
-  if (!catchupStore.paused &&
+  if (!launchHold &&
+      !catchupStore.paused &&
       config.catalogServerId != null &&
       !catchupStore.downloadPermissionPaused(config.catalogServerId!) &&
       ((catchupStore.enabled && catchupStore.downloadEnabled) ||
@@ -226,7 +239,17 @@ Future<bool> runNewChapters(
     }
   }
 
-  var watermark = store.readWatermark(config.sessionFingerprint!);
+  var watermark = store.readWatermark(config);
+  // A cursor adopted from an earlier session (a launch or an address switch)
+  // is what keeps the chapters fetched meanwhile from being skipped.
+  if (store.cursorFingerprint != config.sessionFingerprint &&
+      (watermark.fetchedAt != 0 || watermark.recent.isNotEmpty)) {
+    recordDiagnostic(
+      '[${DateTime.now().toIso8601String()}] new-chapter-cursor: kept '
+      'across session change fetchedAt=${watermark.fetchedAt} '
+      'recent=${watermark.recent.length}\n',
+    );
+  }
 
   // Seed on first enable so existing chapters are not announced as new.
   if (watermark.fetchedAt == 0 && watermark.recent.isEmpty) {
@@ -234,7 +257,7 @@ Future<bool> runNewChapters(
     if (seed == null) return false; // transient — retry next wake
     await _withNotificationOwner(
       config,
-      (current) => current.writeWatermark(config.sessionFingerprint!, seed),
+      (current) => current.writeWatermark(config, seed),
     );
     return true;
   }
@@ -266,6 +289,7 @@ Future<bool> runNewChapters(
           mangaId: n.mangaId,
           chapterNumber: n.chapterNumber,
           fetchedAt: n.fetchedAt,
+          hiddenByScanlatorFilter: n.hiddenByScanlatorFilter,
         ),
     ],
     watermark: watermark,
@@ -287,6 +311,7 @@ Future<bool> runNewChapters(
   };
   final alreadyNotified = <int>[];
   final outOfCategoryScope = <int>[];
+  final hiddenByScanlator = <int>[];
   final zeroFetchedAt = <int>[];
   for (final n in all) {
     if (n.fetchedAt == 0) zeroFetchedAt.add(n.id);
@@ -295,15 +320,19 @@ Future<bool> runNewChapters(
       alreadyNotified.add(n.id);
     } else if (allowedMangaIds != null && !allowedMangaIds.contains(n.mangaId)) {
       outOfCategoryScope.add(n.id);
+    } else if (n.hiddenByScanlatorFilter) {
+      hiddenByScanlator.add(n.id);
     }
   }
   if (alreadyNotified.isNotEmpty ||
       outOfCategoryScope.isNotEmpty ||
+      hiddenByScanlator.isNotEmpty ||
       zeroFetchedAt.isNotEmpty) {
     recordDiagnostic(
       '[${DateTime.now().toIso8601String()}] offline-notify: excluded '
       'alreadyNotified=[${alreadyNotified.join(',')}] '
       'outOfCategoryScope=[${outOfCategoryScope.join(',')}] '
+      'hiddenByScanlator=[${hiddenByScanlator.join(',')}] '
       'zeroFetchedAt=[${zeroFetchedAt.join(',')}]\n',
     );
   }
@@ -312,7 +341,7 @@ Future<bool> runNewChapters(
     await _withNotificationOwner(
       config,
       (current) =>
-          current.writeWatermark(config.sessionFingerprint!, result.watermark),
+          current.writeWatermark(config, result.watermark),
     );
     return true;
   }
@@ -355,6 +384,7 @@ Future<NewChapterWatermark?> _seedWatermark(
           mangaId: n.mangaId,
           chapterNumber: n.chapterNumber,
           fetchedAt: n.fetchedAt,
+          hiddenByScanlatorFilter: n.hiddenByScanlatorFilter,
         ),
     ],
   );
@@ -444,6 +474,7 @@ Future<bool> _runDownloadResolution(
             mangaId: n.mangaId,
             chapterNumber: n.chapterNumber,
             fetchedAt: n.fetchedAt,
+            hiddenByScanlatorFilter: false,
           ),
       ],
       watermark: ledger.cursor,
@@ -499,6 +530,7 @@ PendingSeriesNotification _toPending(
     mangaId: group.mangaId,
     mangaTitle: first.mangaTitle,
     thumbnailUrl: first.thumbnailUrl,
+    coverVersion: first.coverVersion,
     chapterIds: [for (final c in group.chapters) c.id],
     chapterNumbers: [for (final c in group.chapters) c.chapterNumber],
     firstChapterId: group.chapters.first.id,
@@ -539,6 +571,7 @@ Future<bool> _publish(
         pending: pending,
         nextWatermark: watermark,
         sessionFingerprint: config.sessionFingerprint,
+        detectionKey: config.detectionKey,
       ),
     );
     await notifier.showNewChapters(
@@ -554,7 +587,7 @@ Future<bool> _publish(
       catalogServerId: config.catalogServerId,
       sessionFingerprint: config.sessionFingerprint,
     );
-    await current.writeWatermark(config.sessionFingerprint!, watermark);
+    await current.writeWatermark(config, watermark);
     await current.clearOutbox();
   });
 }
@@ -595,6 +628,7 @@ Future<void> handleNotificationAction(String? actionId, String? payload) async {
   }
   final endpoint = await config.endpoint.forThisNetwork(
     source: 'notification-action',
+    customHeaders: token.extraHeaders,
   );
   final client = NotificationBackgroundClient(
     endpoint: endpoint,
@@ -636,7 +670,7 @@ Future<String?> _fetchCover(
   final url = p.thumbnailUrl;
   if (url == null || url.isEmpty) return null;
   try {
-    final bytes = await client.fetchCover(url);
+    final bytes = await client.fetchCover(url, coverVersion: p.coverVersion);
     if (bytes == null) return null;
     final dir = await getTemporaryDirectory();
     final file = File(

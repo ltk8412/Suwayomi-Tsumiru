@@ -5,7 +5,6 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
-import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
@@ -25,9 +24,11 @@ import '../../../../../../../utils/misc/toast/toast.dart';
 import '../../../../../../../utils/motion/reduce_motion.dart';
 import '../../../../../../../utils/platform/platform_runtime.dart';
 import '../../../../../../../utils/texture_limit.dart';
+import '../../../../../../../utils/theme/brand.dart';
 import '../../../../../../../widgets/app_progress.dart';
 import '../../../../../../../widgets/server_image.dart';
 import '../../../../../../../widgets/zoom/scroll_offset_to_scroll_controller.dart';
+import '../../../../../../../widgets/zoom/zoom_view.dart';
 import '../../../../../../history/presentation/history_controller.dart';
 import '../../../../../../offline/data/offline_download_providers.dart';
 import '../../../../../../offline/data/offline_repository.dart';
@@ -40,6 +41,7 @@ import '../../../../../../settings/presentation/reader/widgets/reader_pinch_to_z
 import '../../../../../../settings/presentation/reader/widgets/reader_webtoon_prefs/reader_webtoon_prefs.dart';
 import '../../../../../../settings/presentation/reader/widgets/reader_zoom_toggles/reader_zoom_toggles.dart';
 import '../../../../../../tracking/domain/track_progress_gate.dart';
+import '../../../../../data/manga_book/manga_book_repository.dart';
 import '../../../../../domain/chapter/chapter_model.dart';
 import '../../../../../domain/chapter_page/chapter_page_model.dart';
 import '../../../../../domain/manga/manga_model.dart';
@@ -47,10 +49,12 @@ import '../../../../manga_details/controller/manga_details_controller.dart';
 import '../../../../manga_details/controller/scanlator_dedup.dart';
 import '../../../controller/auto_scroll_controller.dart';
 import '../../../controller/reader_controller.dart';
+import '../../../controller/reader_load_ahead.dart';
 import '../../../controller/reader_settings_model.dart';
 import '../../../utils/download_ahead.dart';
 import '../../../utils/flush_progress_on_lifecycle.dart';
 import '../../../utils/reader_initial_page.dart';
+import '../../../utils/reader_page_offset.dart';
 import '../../../utils/reader_progress_queue.dart';
 import '../../mouse_wheel_speed.dart';
 import '../../reader_wrapper.dart';
@@ -140,6 +144,7 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
       ),
       [scrollOffsetController],
     );
+    final viewportJumpSignal = useValueNotifier(0);
 
     final loadedChapters = useState<List<_LoadedChapter>>([
       (pages: chapterPages, chapter: chapter, chapterId: chapter.id),
@@ -275,12 +280,21 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
         .read(readerProgressQueuesProvider)
         .putIfAbsent(id, ReaderProgressQueue.new);
 
+    // Last page saved per chapter: lastPageRead at open, then each write.
+    final savedPages = useRef<Map<int, int>>({});
+
+    // Progress follows the page actually shown, backwards too, so another
+    // device resumes where reading stopped. Only a page that differs from the
+    // last one saved is written, so opening a chapter writes nothing. A read
+    // chapter keeps its saved state; completion always writes.
     bool shouldWriteProgress(_LoadedChapter lc, int rel) {
       if (lc.chapter.user.isRead.ifNull()) return false;
       final pageCount = lc.pages.pages.length;
       final completed = pageCount > 0 && rel >= pageCount - 1;
-      return completed ||
-          rel > lc.chapter.user.lastPageRead.getValueOnNullOrNegative();
+      final saved =
+          savedPages.value[lc.chapterId] ??
+          lc.chapter.user.lastPageRead.getValueOnNullOrNegative();
+      return completed || rel != saved;
     }
 
     Future<void> writeVisibleProgress(
@@ -299,6 +313,7 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
       if (completedChapterIds.value.contains(chapterId)) return;
       final lc = loadedById(chapterId);
       if (lc == null || !shouldWriteProgress(lc, rel)) return;
+      savedPages.value[chapterId] = rel;
       final pageCount = lc.pages.pages.length;
       final completed = rel >= (pageCount - 1) && pageCount > 0;
       final progressResult = await recordReadingProgress(
@@ -393,6 +408,102 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
       return null;
     }, [currentChapterPageIndex.value, currentVisibleChapter.value.id]);
 
+    // Position inside a page taller than the screen, so reopening lands near
+    // where reading stopped instead of the top of a huge image. The page index
+    // itself stays in lastPageRead for KOReader and other clients.
+    final offsetSaver = useMemoized(
+      () => ReaderPageOffsetSaver(
+        ref.read(readerPageOffsetStoreProvider),
+        ref.read(mangaBookRepositoryProvider),
+      )..seed(chapter),
+    );
+    final resumeOffset = useMemoized(() {
+      if (openAtEnd) return null;
+      final lastPageRead = chapter.user.lastPageRead.getValueOnNullOrNegative();
+      if (initialChapterPageIndex != lastPageRead) return null;
+      return resolveResumeOffset(
+        chapter: chapter,
+        local: ref.read(readerPageOffsetStoreProvider).read(chapter.id),
+      );
+    });
+    // Page and share of it to scroll to once that page has its real extent.
+    final pendingResume = useRef<ReaderPageOffset?>(resumeOffset);
+    // The page the reader opened at, or moved to for another device's offset.
+    final resumePage = useRef<int>(initialChapterPageIndex);
+    // The saved offset the reader currently shows, to tell whether a later
+    // server answer (another device) is newer.
+    final resumeBasis = useRef<ReaderPageOffset?>(resumeOffset);
+    // Set once the reader moved away from where it opened or resumed; from
+    // then on its own position wins over anything the server sends.
+    final readerMoved = useRef(false);
+    // Where the reader settled after opening or resuming. Only a move away
+    // from it is recorded: re-saving the landing spot with a fresh timestamp
+    // would bury a newer offset from another device.
+    final settledAt = useRef<({int chapterId, int page, double fraction})?>(
+      null,
+    );
+    final resumeJumping = useRef(false);
+    final latestOffset = useRef<({int chapterId, ReaderPageOffset offset})?>(
+      null,
+    );
+    final offsetDebounce = useRef<Timer?>(null);
+
+    void readerTookOver() {
+      pendingResume.value = null;
+      readerMoved.value = true;
+    }
+
+    void flushOffset() {
+      offsetDebounce.value?.cancel();
+      final o = latestOffset.value;
+      latestOffset.value = null;
+      if (o == null || incognitoRef.value) return;
+      unawaited(offsetSaver.save(o.chapterId, o.offset));
+    }
+
+    void trackOffset(int chapterId, int rel, ItemPosition? position) {
+      // Until the saved offset is applied the strip sits at the page top;
+      // recording that would overwrite the offset being restored.
+      if (position == null ||
+          pendingResume.value != null ||
+          resumeJumping.value) {
+        return;
+      }
+      final extent = position.itemTrailingEdge - position.itemLeadingEdge;
+      // A page that fits on screen is fully described by its index.
+      if (extent <= 1.05) return;
+      final fraction = (-position.itemLeadingEdge / extent).clamp(0.0, 1.0);
+      if (!readerMoved.value) {
+        final settled = settledAt.value;
+        if (settled == null) {
+          settledAt.value = (
+            chapterId: chapterId,
+            page: rel,
+            fraction: fraction,
+          );
+          return;
+        }
+        if (settled.chapterId == chapterId &&
+            settled.page == rel &&
+            (settled.fraction - fraction).abs() < 0.005) {
+          return;
+        }
+        readerMoved.value = true;
+      }
+      latestOffset.value = (
+        chapterId: chapterId,
+        offset: ReaderPageOffset(
+          page: rel,
+          fraction: fraction,
+          updatedAt: DateTime.now(),
+        ),
+      );
+      offsetDebounce.value?.cancel();
+      offsetDebounce.value = Timer(const Duration(seconds: 2), flushOffset);
+    }
+
+    useEffect(() => flushOffset, const []);
+
     // Capture DB and flags before teardown; flush directly to the dirty catalog without touching ref.
     final offlineEnabledForFlush = ref.read(offlineEnabledProvider);
     final offlineDbForFlush = offlineEnabledForFlush
@@ -437,6 +548,7 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
 
     // Flush to the server on hidden/exit; desktop close may skip pop/dispose and teardown is offline-only.
     useFlushProgressOnAppLifecycle(() async {
+      flushOffset();
       progressDebounce.value?.cancel();
       final p = latestProgress.value;
       if (p == null) return;
@@ -453,6 +565,8 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
     final bool isDoubleTapZoomEnabled = ref
         .watch(longStripDoubleTapToZoomProvider)
         .ifNull(true);
+    final bool desktopZoom = isDesktopTarget;
+    final bool modifierScrollToZoom = desktopZoom && isPinchToZoomEnabled;
     final bool isZoomOutDisabled = ref
         .watch(longStripDisableZoomOutProvider)
         .ifNull();
@@ -463,10 +577,18 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
       notifier.state = false;
       return () => notifier.state = false;
     }, const []);
-    final textureLimit = kIsWeb ? null : ref.watch(textureLimitProvider).value;
-    final splitTallImages = !kIsWeb &&
-        ref.watch(splitTallImagesProvider).ifNull(true) &&
-        textureLimit != null;
+    // Pages over the texture limit are always cut; the Split tall images
+    // setting also cuts pages taller than two screens. A null limit means the
+    // GPU takes any height.
+    final textureLimitState = ref.watch(textureLimitProvider);
+    final textureLimit = textureLimitState.value;
+    final cutToScreens = ref
+        .watch(splitTallImagesProvider)
+        .ifNull(splitTallImagesDefault);
+    final splitTallImages =
+        !kIsWeb &&
+        textureLimitState.hasValue &&
+        (cutToScreens || textureLimit != null);
     final bool cropBorders = ref.watch(cropBordersWebtoonProvider).ifNull();
     final bool alwaysShowTransition = ref
         .watch(alwaysShowChapterTransitionProvider)
@@ -522,8 +644,9 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
 
     final bool autoScrollActive = ref.watch(autoScrollActiveProvider);
     final bool smoothAutoScroll =
-        ref.watch(smoothAutoScrollProvider) ??
-        DBKeys.smoothAutoScroll.initial as bool;
+        (ref.watch(smoothAutoScrollProvider) ??
+            DBKeys.smoothAutoScroll.initial as bool) &&
+        !BrandColors.of(context).flat;
     final int autoScrollIntervalSeconds =
         ref.watch(autoScrollIntervalSecondsProvider) ??
         DBKeys.autoScrollIntervalSeconds.initial as int;
@@ -541,19 +664,32 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
     Future<void> decodeAndCacheHeight(String url, int gen) async {
       if (pageHeights.value.containsKey(url)) return;
       final limit = kIsWeb ? null : await ref.read(textureLimitProvider.future);
-      if (limit != null && ref.read(splitTallImagesProvider).ifNull(true)) {
+      final cutToScreens =
+          !kIsWeb &&
+          ref.read(splitTallImagesProvider).ifNull(splitTallImagesDefault);
+      if (cutToScreens || limit != null) {
         final size = await tallPageIntrinsicSize(
           await serverPageFilePath(ref, url),
         );
-        if (size.height > limit) {
-          if (context.mounted && prefetchGen.value == gen) {
-            final layout = layoutParams.value;
-            final cross = layout.naturalSize
-                ? math.min(
-                    isHorizontal ? size.height : size.width,
-                    isHorizontal ? context.height : context.width,
-                  )
-                : layout.columnWidth;
+        if (!context.mounted) return;
+        final layout = layoutParams.value;
+        final cross = layout.naturalSize
+            ? math.min(
+                isHorizontal ? size.height : size.width,
+                isHorizontal ? context.height : context.width,
+              )
+            : layout.columnWidth;
+        // Same decision as TallPageImage, so strip pages reserve their extent
+        // from the header alone instead of a full decode.
+        final stripHeight = tallPageStripHeight(
+          source: size,
+          displayWidth: isHorizontal ? cross * size.width / size.height : cross,
+          viewportHeight: MediaQuery.sizeOf(context).height,
+          textureLimit: limit,
+          cutToScreens: cutToScreens,
+        );
+        if (stripHeight != null) {
+          if (prefetchGen.value == gen) {
             pageHeights.value[url] = isHorizontal
                 ? cross * size.width / size.height
                 : cross * size.height / size.width;
@@ -601,19 +737,26 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
       info.dispose();
     }
 
+    final canLoadAhead = ref.watch(readerCanLoadAheadProvider);
+    final canLoadAheadRef = useRef(canLoadAhead);
+    canLoadAheadRef.value = canLoadAhead;
+    final lastPrefetchIndex = useRef<int?>(null);
+
     // Prefetch in reading order; a new seek or chapter load cancels the old sweep by generation.
     void prefetchPagesFrom(int startGlobalIndex) {
       final gen = ++prefetchGen.value;
+      final loadAhead = canLoadAheadRef.value;
+      lastPrefetchIndex.value = startGlobalIndex;
       Future(() async {
         final urls = <String>[
           for (final c in loadedRef.value) ...c.pages.pages,
         ];
         if (urls.isEmpty) return;
-        final start = startGlobalIndex.clamp(0, urls.length - 1);
-        final order = <int>[
-          for (var i = start; i < urls.length; i++) i,
-          for (var i = start - 1; i >= 0; i--) i,
-        ];
+        final order = buildContinuousPrefetchOrder(
+          urls: urls,
+          startGlobalIndex: startGlobalIndex,
+          canLoadAhead: loadAhead,
+        );
         for (final i in order) {
           if (!context.mounted || prefetchGen.value != gen) return;
           try {
@@ -641,17 +784,23 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
       return () => adjustIdleTimer.value?.cancel();
     }, const []);
 
+    final lastCanLoadAhead = useRef<bool?>(null);
+    useEffect(() {
+      final previous = lastCanLoadAhead.value;
+      lastCanLoadAhead.value = canLoadAhead;
+      if (previous == null || previous == canLoadAhead) return null;
+      prefetchPagesFrom(currentGlobalIndex());
+      return null;
+    }, [canLoadAhead]);
+
     // Suppress neighbour loading while a programmatic jump settles.
     void markScrollAdjusting() {
       isAdjustingScroll.value = true;
       adjustIdleTimer.value?.cancel();
-      adjustIdleTimer.value = Timer(
-        const Duration(milliseconds: 350),
-        () {
-          isAdjustingScroll.value = false;
-          positionListener.value?.call();
-        },
-      );
+      adjustIdleTimer.value = Timer(const Duration(milliseconds: 350), () {
+        isAdjustingScroll.value = false;
+        positionListener.value?.call();
+      });
     }
 
     void jumpToIndex({required int index, double alignment = 0}) {
@@ -718,7 +867,6 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
       });
       return null;
     }, [scaleType, crossAxisExtent]);
-
 
     Future<void> loadNextChapter(ChapterDto next) async {
       if (loadingNext.value || hasReachedEnd.value) return;
@@ -821,8 +969,7 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
                 -anchorLeadingEdge *
                 scrollOffsetController.position.viewportDimension;
           }
-        } catch (_) {
-        }
+        } catch (_) {}
 
         loadedChapters.value = [
           (pages: pages, chapter: prev, chapterId: prev.id),
@@ -869,6 +1016,80 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
       }
     }
 
+    // Scroll into the resume page once it has its real extent; a placeholder
+    // height would put the saved share of the page somewhere else.
+    void tryResume(List<ItemPosition> positions) {
+      final pending = pendingResume.value;
+      if (pending == null) return;
+      final fraction = pending.fraction;
+      final loaded = loadedRef.value;
+      // A prepended chapter shifts global indices; the user has moved on.
+      if (loaded.isEmpty || loaded.first.chapterId != chapter.id) {
+        readerTookOver();
+        return;
+      }
+      final index = pending.page;
+      final url = loaded.first.pages.pages.elementAtOrNull(index);
+      final expected = url == null ? null : pageHeights.value[url];
+      final position = positions.where((p) => p.index == index).firstOrNull;
+      if (expected == null || position == null) return;
+      final viewport = scrollOffsetController.position.viewportDimension;
+      final extent =
+          (position.itemTrailingEdge - position.itemLeadingEdge) * viewport;
+      if ((extent - expected).abs() > 2) return;
+      pendingResume.value = null;
+      if (extent <= viewport) return;
+      resumeJumping.value = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        // The next position seen is the landing spot, not a move.
+        settledAt.value = null;
+        resumeJumping.value = false;
+        if (!context.mounted || !itemScrollController.isAttached) return;
+        markScrollAdjusting();
+        jumpToIndex(index: index);
+        scrollOffsetController.position.jumpTo(
+          math.min(fraction * extent, extent - viewport),
+        );
+      });
+    }
+
+    // A downloaded chapter opens from the device catalogue, then the server
+    // answers in the background. If another Tsumiru device saved newer
+    // progress (on this page or another one) and the reader has not moved yet,
+    // resume there instead.
+    ref.listen(chapterProvider(chapterId: chapter.id), (_, next) {
+      final server = next.value;
+      if (server == null || openAtEnd) return;
+      offsetSaver.seed(server);
+      if (readerMoved.value) return;
+      final remote = newerServerResume(
+        server: server,
+        page: resumePage.value,
+        current: resumeBasis.value,
+        localProgressAt: chapter.user.lastReadAt.parseTimestamp,
+      );
+      if (remote == null) return;
+      final loaded = loadedRef.value;
+      if (loaded.isEmpty ||
+          loaded.first.chapterId != chapter.id ||
+          remote.page >= loaded.first.pages.pages.length) {
+        return;
+      }
+      resumeBasis.value = remote;
+      pendingResume.value = remote;
+      if (remote.page != resumePage.value) {
+        // Bring the other device's page in; tryResume scrolls into it once
+        // it is measured (the listener runs again when the jump settles).
+        resumePage.value = remote.page;
+        markScrollAdjusting();
+        jumpToIndex(index: remote.page);
+        return;
+      }
+      final positions = positionsListener.itemPositions.value
+          .where((p) => p.itemTrailingEdge > 0 && p.itemLeadingEdge < 1)
+          .toList();
+      if (positions.isNotEmpty) tryResume(positions);
+    });
 
     useEffect(() {
       void listener() {
@@ -886,6 +1107,7 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
             .where((p) => p.itemTrailingEdge > 0 && p.itemLeadingEdge < 1)
             .toList();
         if (positions.isEmpty) return;
+        tryResume(positions);
 
         // The last page wins once its bottom reaches the viewport so short trailing pages can complete.
         final globalIdx = InfinityContinuousUtils.selectCurrentIndex(
@@ -895,12 +1117,20 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
               InfinityContinuousConfig.minVisibleAreaThreshold,
         );
         if (globalIdx == null) return;
+        if (!canLoadAheadRef.value && lastPrefetchIndex.value != globalIdx) {
+          prefetchPagesFrom(globalIdx);
+        }
 
         int cumulative = 0;
         for (final ch in loaded) {
           final count = ch.pages.pages.length;
           if (globalIdx >= cumulative && globalIdx < cumulative + count) {
             final rel = globalIdx - cumulative;
+            trackOffset(
+              ch.chapter.id,
+              rel,
+              positions.where((p) => p.index == globalIdx).firstOrNull,
+            );
             if (currentChapterPageIndex.value != rel) {
               currentChapterPageIndex.value = rel;
             }
@@ -1013,7 +1243,6 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
       };
     }, const []);
 
-
     void jumpToChapterRelative(int chapterIdx) {
       final globalIndex =
           InfinityContinuousUtils.convertChapterIndexToGlobalIndex(
@@ -1023,6 +1252,7 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
           );
       if (globalIndex < 0) return;
       if (!itemScrollController.isAttached) return;
+      readerTookOver();
       currentChapterPageIndex.value = chapterIdx;
       // Jump before background decoding so neighbour loads cannot shift the pending target indices.
       markScrollAdjusting();
@@ -1032,6 +1262,7 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
     }
 
     void handlePageNavigation({required bool isNext}) {
+      readerTookOver();
       final globalIndex =
           InfinityContinuousUtils.convertChapterIndexToGlobalIndex(
             currentChapterPageIndex.value + (isNext ? 1 : -1),
@@ -1080,6 +1311,9 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
           );
         } else {
           pos.jumpTo(target);
+        }
+        if (BrandColors.of(context).flat) {
+          viewportJumpSignal.value++;
         }
         return true;
       } catch (_) {
@@ -1190,7 +1424,6 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
       return listener.dispose;
     }, const []);
 
-
     final total = InfinityContinuousUtils.getTotalPages(loadedChapters.value);
 
     Widget capWidth(Widget page) {
@@ -1285,6 +1518,7 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
           ),
         );
       }
+
       Widget page = ServerImage(
         showReloadButton: true,
         fit: fit,
@@ -1349,6 +1583,7 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
           cacheKey: serverImageRequest(ref, loc.imageUrl).cacheKey,
           filePath: () => serverPageFilePath(ref, loc.imageUrl),
           limit: textureLimit,
+          cutToScreens: cutToScreens,
           crossAxisExtent: crossAxisExtent,
           horizontal: isHorizontal,
           naturalSize: pagesAtNaturalSize,
@@ -1377,7 +1612,15 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
 
     // Only continuousVertical exposes gaps; horizontal legacy modes use the webtoon no-gap default.
     final pageGap = effectiveReaderMode == ReaderMode.continuousVertical
-        ? const Gap(kLongStripPageGap)
+        ? Gap(
+            ref
+                .watch(
+                  readerEffectiveSettingsProvider(
+                    manga.id,
+                  ).select((s) => s.pageGap),
+                )
+                .toDouble(),
+          )
         : const SizedBox.shrink();
 
     Widget buildSeparator(BuildContext context, int index) {
@@ -1436,8 +1679,10 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
           return false;
         },
         child: NotificationListener<ScrollStartNotification>(
-          onNotification: (_) {
+          onNotification: (notification) {
             if (!programmaticScroll.value) stripInMotion.value = true;
+            // The reader took over before the page measured: keep their spot.
+            if (notification.dragDetails != null) readerTookOver();
             return false;
           },
           child: positionedList,
@@ -1496,15 +1741,15 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
     final mouseScrollSpeed =
         ref.watch(readerMouseScrollSpeedKeyProvider) ??
         DBKeys.readerMouseScrollSpeed.initial;
-    final wheelAware = isKeyboardRuntime
-        ? MouseWheelSpeed(
-            speed: mouseScrollSpeed,
-            axis: scrollDirection,
-            reverse: reverse,
-            positionOf: () => scrollOffsetController.position,
-            child: edgeAwareList,
-          )
-        : edgeAwareList;
+    final wheelAware = MouseWheelSpeed(
+      speed: mouseScrollSpeed,
+      axis: scrollDirection,
+      reverse: reverse,
+      positionOf: () => modifierScrollToZoom && isZoomScrollModifierPressed()
+          ? null
+          : scrollOffsetController.position,
+      child: edgeAwareList,
+    );
 
     // Pointer-down is the last moment the fling is still live before the drag
     // cancels it, so the arrest decision is snapshotted here.
@@ -1518,17 +1763,20 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
     );
 
     final child = AppUtils.wrapOn(
-      !kIsWeb &&
-              (Platform.isAndroid || Platform.isIOS) &&
-              (isPinchToZoomEnabled || isDoubleTapZoomEnabled)
+      isPinchToZoomEnabled || isDoubleTapZoomEnabled
           ? (Widget child) => ReaderZoomView(
               controller: zoomScrollController,
               scrollAxis: scrollDirection,
               reverse: reverse,
               maxScale: InfinityContinuousConfig.maxZoomScale,
-              minScale: isZoomOutDisabled ? 1 : 0.5,
+              minScale: isZoomOutDisabled
+                  ? 1
+                  : desktopZoom
+                  ? InfinityContinuousConfig.desktopMinZoomScale
+                  : InfinityContinuousConfig.mobileMinZoomScale,
               pinchEnabled: isPinchToZoomEnabled,
               doubleTapToZoom: isDoubleTapZoomEnabled,
+              modifierScrollToZoom: modifierScrollToZoom,
               onScaleChanged: (scale) {
                 final notifier = ref.read(readerIsZoomedInProvider.notifier);
                 final zoomed = scale > 1.01;
@@ -1558,6 +1806,7 @@ class MultiChapterContinuousReaderMode extends HookConsumerWidget {
       onNext: () => handlePageNavigation(isNext: true),
       onViewportScrollForward: () => handleViewportScroll(forward: true),
       onViewportScrollBackward: () => handleViewportScroll(forward: false),
+      viewportJumpSignal: viewportJumpSignal,
       // Use the shared jump path to keep page index, prefetch, and scroll-adjust guards in sync.
       onJumpToFirst: () => jumpToChapterRelative(0),
       onJumpToLast: () => jumpToChapterRelative(

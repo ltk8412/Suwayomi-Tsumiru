@@ -9,11 +9,11 @@ import 'package:package_info_plus/package_info_plus.dart';
 import 'package:uuid/uuid.dart';
 import 'package:workmanager/workmanager.dart';
 
-import '../../../constants/db_keys.dart';
 import '../../../constants/enum.dart';
 import '../../../global_providers/global_providers.dart';
 import '../../../utils/extensions/custom_extensions.dart';
 import '../../../utils/platform/is_android_native.dart';
+import '../../account/domain/server_account_origin.dart';
 import '../../auth/data/auth_credentials_store.dart';
 import '../../auth/data/custom_headers_store.dart';
 import '../../auth/data/jwt_utils.dart';
@@ -25,6 +25,7 @@ import '../../offline/data/offline_server_identity_repository.dart';
 import '../../settings/presentation/server/widget/client/server_port_tile/server_port_tile.dart';
 import '../../settings/presentation/server/widget/client/server_url_tile/server_url_tile.dart';
 import '../../settings/presentation/server/widget/credential_popup/credentials_popup.dart';
+import '../../settings/presentation/server/widget/credential_popup/login_credentials_popup.dart';
 import '../data/background/notification_background_client.dart';
 import '../data/background/notification_background_entry.dart';
 import '../data/local_notification_service.dart';
@@ -36,21 +37,39 @@ class NotificationsController {
   NotificationsController(this._ref);
   final Ref _ref;
 
+  // Bound to the identity address, so a LAN/external switch keeps the worker
+  // config, its token record and the notifications already shown.
   String _serverId() {
     final usePort = _ref.read(serverPortToggleProvider).ifNull();
     final port = usePort ? _ref.read(serverPortProvider) : null;
-    return '${_ref.read(serverUrlProvider)}|${port ?? '-'}';
+    return '${_ref.read(serverIdentityBaseUrlProvider)}|${port ?? '-'}';
   }
 
   NotificationEndpoint _endpoint() => NotificationEndpoint(
-    baseUrl: _ref.read(serverUrlProvider) ?? '',
+    baseUrl: _ref.read(serverIdentityBaseUrlProvider) ?? '',
     port: _ref.read(serverPortProvider),
     addPort: _ref.read(serverPortToggleProvider).ifNull(),
     // Persist both addresses so the worker can choose for its current network.
     lanUrl: _ref.read(serverLanUrlProvider),
-    externalUrl:
-        _ref.read(serverExternalUrlProvider) ?? DBKeys.serverUrl.initial,
+    externalUrl: _ref.read(serverExternalUrlProvider),
   );
+
+  /// The account this device notifies for, whichever address and session it
+  /// currently uses; null until that identity is reliably known.
+  String? _detectionKey(BackgroundTokenRecord token) {
+    final external = _ref.read(serverExternalUrlProvider);
+    return notificationDetectionKey(
+      origin: serverAccountOrigin(
+        mode: _ref.read(authTypeKeyProvider) ?? AuthType.none,
+        configuredServer: external == null || external.trim().isEmpty
+            ? _ref.read(serverUrlProvider)
+            : external,
+        username: _ref.read(authUsernameProvider),
+        binding: _ref.read(authCredentialsStoreProvider).value?.accountBinding,
+      ),
+      catalogServerId: token.catalogServerId,
+    );
+  }
 
   BackgroundTokenRecord _tokenRecord() {
     final authType = _ref.read(authTypeKeyProvider) ?? AuthType.none;
@@ -147,20 +166,30 @@ class NotificationsController {
             : decodeJwtExp(token.accessToken!);
         if (savedExpiry != null &&
             (currentExpiry == null || !currentExpiry.isAfter(savedExpiry))) {
-          final credentials = _ref.read(authCredentialsStoreProvider.notifier);
-          final epoch = credentials.serverEpoch;
-          final adopted = await credentials.refreshUiLoginTokens(
-            accessToken: saved.accessToken!,
-            refreshToken: saved.refreshToken!,
-            originalRefreshToken: token.refreshToken!,
-            forEpoch: epoch,
-          );
-          if (!adopted ||
-              credentials.identityChanging ||
-              credentials.serverEpoch != epoch ||
-              !controls.identityAuthorized ||
-              controls.identityEpoch != identityEpoch) {
-            return;
+          // Once adopted, the worker's tokens are the app's own: writing them
+          // again would notify every credentials listener, the server identity
+          // among them, whose change publishes the queue and syncs here again.
+          final alreadyAdopted =
+              saved.accessToken == token.accessToken &&
+              saved.refreshToken == token.refreshToken;
+          if (!alreadyAdopted) {
+            final credentials = _ref.read(
+              authCredentialsStoreProvider.notifier,
+            );
+            final epoch = credentials.serverEpoch;
+            final adopted = await credentials.refreshUiLoginTokens(
+              accessToken: saved.accessToken!,
+              refreshToken: saved.refreshToken!,
+              originalRefreshToken: token.refreshToken!,
+              forEpoch: epoch,
+            );
+            if (!adopted ||
+                credentials.identityChanging ||
+                credentials.serverEpoch != epoch ||
+                !controls.identityAuthorized ||
+                controls.identityEpoch != identityEpoch) {
+              return;
+            }
           }
           token = saved.copyWith(
             notificationSessionId: token.notificationSessionId,
@@ -169,6 +198,7 @@ class NotificationsController {
       }
       final config = NotificationWorkerConfig(
         sessionFingerprint: notificationIdentityFingerprint(token),
+        detectionKey: _detectionKey(token),
         serverId: _serverId(),
         endpoint: _endpoint(),
         newChaptersEnabled: newChapters,
@@ -188,7 +218,7 @@ class NotificationsController {
         intervalHours: _ref.read(notificationsCheckIntervalHoursProvider) ?? 6,
         catalogServerId: token.catalogServerId,
         verifiedAddress: _ref.read(offlineActiveProvider)
-            ? _ref.read(currentServerAddressProvider)
+            ? _ref.read(serverIdentityAddressProvider)
             : null,
       );
       await store.writeTokenRecord(token);

@@ -456,6 +456,22 @@ enum DisplayMode {
       : toLocale(context);
 }
 
+/// Which paged layout the entry surfaces (Library, Browse, Updates) render
+/// with. Persisted by index: append only.
+enum EntryPagingStyle {
+  /// The fork's viewport-sized pages with a pager bar; the default.
+  tsumiruPages,
+
+  /// Upstream's e-ink paged lists (`eink_paging`).
+  einkPagedList;
+
+  String toLocale(BuildContext context) => switch (this) {
+    EntryPagingStyle.tsumiruPages => context.l10n.entryPagingStyleTsumiruPages,
+    EntryPagingStyle.einkPagedList =>
+      context.l10n.entryPagingStyleEinkPagedList,
+  };
+}
+
 /// Persisted by index: append only.
 enum UnreadBadgeMode {
   count,
@@ -469,6 +485,18 @@ enum UnreadBadgeMode {
     UnreadBadgeMode.dot => context.l10n.unreadBadgeModeDot,
     UnreadBadgeMode.hidden => context.l10n.unreadBadgeModeHidden,
   };
+}
+
+enum NavigationSide { system, left, right }
+
+enum StartScreen {
+  library,
+  updates,
+  history,
+  browse,
+  downloads;
+
+  int get branchIndex => index;
 }
 
 enum BadgeSide { left, right }

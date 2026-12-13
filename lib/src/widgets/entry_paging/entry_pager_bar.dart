@@ -7,7 +7,7 @@
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../utils/extensions/custom_extensions.dart';
+import '../../utils/extensions/custom_extensions.dart';
 
 /// Bottom navigation bar for a paginated entry surface: previous button, a
 /// centered "Page X (of Y)" label, and a next button.

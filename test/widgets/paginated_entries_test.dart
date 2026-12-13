@@ -9,8 +9,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:tsumiru/src/l10n/generated/app_localizations.dart';
-import 'package:tsumiru/src/utils/entry_page_index.dart';
-import 'package:tsumiru/src/widgets/paginated_entries.dart';
+import 'package:tsumiru/src/widgets/entry_paging/entry_page_index.dart';
+import 'package:tsumiru/src/widgets/entry_paging/paginated_entries.dart';
 
 /// Pumps a fixed 400×800 harness around [PaginatedEntries] with a single
 /// block of [total] entries, recording every `[start, end)` window the

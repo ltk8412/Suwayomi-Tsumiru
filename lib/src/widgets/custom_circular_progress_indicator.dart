@@ -12,6 +12,7 @@ import 'package:shimmer/shimmer.dart';
 import '../constants/gen/assets.gen.dart';
 import '../utils/extensions/custom_extensions.dart';
 import '../utils/motion/reduce_motion.dart';
+import '../utils/theme/brand.dart';
 import 'app_progress.dart';
 
 class CenterTsumiruShimmerIndicator extends StatelessWidget {
@@ -78,7 +79,7 @@ class TsumiruShimmerIndicator extends StatelessWidget {
     final baseColor = context.colorScheme.surface;
     final icon = AssetImage(Assets.icons.darkIcon.path);
     if (context.reduceMotion) {
-      return ImageIcon(icon, color: context.colorScheme.primary);
+      return const _StaticTsumiruLogo();
     }
     return Shimmer.fromColors(
       baseColor: baseColor,
@@ -117,6 +118,18 @@ double resolveIconButtonIconSize(BuildContext context) =>
     IconTheme.of(context).size ??
     24.0;
 
+class _StaticTsumiruLogo extends StatelessWidget {
+  const _StaticTsumiruLogo({this.color});
+
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) => ImageIcon(
+        AssetImage(Assets.icons.darkIcon.path),
+        color: color ?? context.colorScheme.primary,
+      );
+}
+
 class MiniCircularProgressIndicator extends StatelessWidget {
   const MiniCircularProgressIndicator({
     super.key,
@@ -141,4 +154,64 @@ class MiniCircularProgressIndicator extends StatelessWidget {
           ),
         ),
       );
+}
+
+class BusyCircularProgressIndicator extends StatelessWidget {
+  const BusyCircularProgressIndicator({
+    super.key,
+    this.value,
+    this.backgroundColor,
+    this.color,
+    this.valueColor,
+    this.strokeWidth = 4.0,
+  });
+
+  final double? value;
+  final Color? backgroundColor;
+  final Color? color;
+  final Animation<Color?>? valueColor;
+  final double strokeWidth;
+
+  @override
+  Widget build(BuildContext context) {
+    if (value == null && BrandColors.of(context).flat) {
+      return SizedBox.square(
+        dimension: 36,
+        child: _StaticTsumiruLogo(color: color ?? valueColor?.value),
+      );
+    }
+    return CircularProgressIndicator(
+      value: value,
+      backgroundColor: backgroundColor,
+      color: color,
+      valueColor: valueColor,
+      strokeWidth: strokeWidth,
+    );
+  }
+}
+
+class BusyLinearProgressIndicator extends StatelessWidget {
+  const BusyLinearProgressIndicator({
+    super.key,
+    this.color,
+    this.backgroundColor,
+    this.minHeight,
+  });
+  final Color? color;
+  final Color? backgroundColor;
+  final double? minHeight;
+  @override
+  Widget build(BuildContext context) {
+    if (!BrandColors.of(context).flat) {
+      return LinearProgressIndicator(
+        color: color,
+        backgroundColor: backgroundColor,
+        minHeight: minHeight,
+      );
+    }
+    return Container(
+      height: minHeight ?? 4,
+      color: context.colorScheme.surfaceContainerHighest,
+    );
+  }
 }

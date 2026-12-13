@@ -5,10 +5,12 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
 
+import 'desktop_fullscreen.dart';
 import 'window_geometry.dart';
 import 'window_geometry_store.dart';
 
@@ -39,6 +41,10 @@ class WindowGeometryListener with WindowListener {
   }
 
   Future<void> _persistNow() async {
+    if (desktopFullscreenNotifier.value) return;
+    try {
+      if (await windowManager.isFullScreen()) return;
+    } catch (_) {}
     final maximized = await windowManager.isMaximized();
     if (shouldPersistSize(isMaximized: maximized)) {
       final size = await windowManager.getSize();
@@ -63,6 +69,8 @@ class WindowGeometryListener with WindowListener {
   void onWindowMaximize() => _scheduleSave();
   @override
   void onWindowUnmaximize() => _scheduleSave();
+  @override
+  void onWindowLeaveFullScreen() => _scheduleSave();
 
   @override
   Future<void> onWindowClose() async {
@@ -73,7 +81,13 @@ class WindowGeometryListener with WindowListener {
       await _flush().timeout(const Duration(seconds: 2));
     } catch (_) {
     } finally {
-      await windowManager.destroy();
+      if (Platform.isWindows) {
+        // window_manager#478: destroy() stalls for seconds on Windows.
+        await windowManager.setPreventClose(false);
+        await windowManager.close();
+      } else {
+        await windowManager.destroy();
+      }
     }
   }
 

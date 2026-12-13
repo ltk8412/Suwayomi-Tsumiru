@@ -11,9 +11,11 @@ import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:share_plus/share_plus.dart';
 
+import '../../../../../../utils/desktop/desktop_fullscreen.dart';
 import '../../../../../../utils/extensions/custom_extensions.dart';
 import '../../../../../../utils/launch_url_in_web.dart';
 import '../../../../../../utils/misc/toast/toast.dart';
+import '../../../../../../utils/motion/reduce_motion.dart';
 import '../../../../../../utils/platform/platform_runtime.dart';
 import '../../../../../../utils/theme/brand.dart';
 import '../../../../../../widgets/server_image.dart';
@@ -23,6 +25,7 @@ import '../../../../domain/manga/manga_model.dart';
 import '../../../manga_details/server_web_url.dart';
 import '../../../manga_details/widgets/chapter_context_menu.dart';
 import '../../utils/koreader_progress_actions.dart';
+import 'chrome_extents.dart';
 import 'reader_bookmark_button.dart';
 
 /// Measure this bar together with ReaderUtilsBar so expanded controls are included in the top inset.
@@ -51,14 +54,15 @@ class ReaderTopBar extends ConsumerWidget {
         koSyncOnline(ref) &&
         ref.watch(koSyncStatusProvider).value?.isLoggedIn == true;
     final link = chapter.realUrl.isNotBlank ? chapter.realUrl : chapter.url;
-    final serverMangaUrl = serverMangaWebUrl(ref, manga.id);
     final systemTopInset = MediaQuery.viewPaddingOf(context).top;
 
     return Material(
       color: readerNavSurface(context),
       elevation: 0,
       child: Padding(
-        padding: EdgeInsets.only(top: systemTopInset),
+        padding:
+            EdgeInsets.only(top: systemTopInset) +
+            readerChromeSideInsets(context),
         child: Row(
           children: [
             IconButton(onPressed: onBack, icon: const BackButtonIcon()),
@@ -89,20 +93,30 @@ class ReaderTopBar extends ConsumerWidget {
               chapterId: chapter.id,
               fallbackIsBookmarked: chapter.user.isBookmarked,
             ),
+            if (isDesktopPlatform)
+              ValueListenableBuilder<bool>(
+                valueListenable: desktopFullscreenNotifier,
+                builder: (context, isFullScreen, _) => IconButton(
+                  tooltip: isFullScreen
+                      ? context.l10n.exitFullscreen
+                      : context.l10n.enterFullscreen,
+                  icon: Icon(
+                    isFullScreen
+                        ? FluentIcons.full_screen_minimize_24_regular
+                        : FluentIcons.full_screen_maximize_24_regular,
+                  ),
+                  onPressed: toggleDesktopFullscreen,
+                ),
+              ),
             PopupMenuButton<String>(
+              popUpAnimationStyle: context.motionStyle,
               icon: const Icon(FluentIcons.more_vertical_24_regular),
               onSelected: (action) async {
                 switch (action) {
                   case 'retry':
                     await retryFailedReaderPages(ref);
                   case 'web':
-                    if (serverMangaUrl != null) {
-                      launchUrlInWeb(
-                        context,
-                        '${serverMangaUrl.substring(0, serverMangaUrl.lastIndexOf('/manga/'))}/api/v1/webview#$link',
-                        ref.read(toastProvider),
-                      );
-                    }
+                    openServerWebView(context, ref, link);
                   case 'share':
                     if (link.isBlank) return;
                     if (kIsWeb || isDesktopPlatform) {
@@ -140,7 +154,7 @@ class ReaderTopBar extends ConsumerWidget {
                 ),
                 PopupMenuItem(
                   value: 'web',
-                  enabled: serverMangaUrl != null && link.isNotBlank,
+                  enabled: link.isNotBlank,
                   child: ChapterMenuRow(
                     icon: FluentIcons.globe_24_regular,
                     label: context.l10n.openChapterInWebView,

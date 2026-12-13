@@ -23,7 +23,7 @@ import 'package:tsumiru/src/graphql/__generated__/schema.graphql.dart';
 import 'package:tsumiru/src/l10n/generated/app_localizations.dart';
 import 'package:tsumiru/src/utils/webui_meta/webui_settings.dart';
 import 'package:tsumiru/src/widgets/custom_circular_progress_indicator.dart';
-import 'package:tsumiru/src/widgets/entry_pager_bar.dart';
+import 'package:tsumiru/src/widgets/entry_paging/entry_pager_bar.dart';
 import 'package:tsumiru/src/widgets/inline_retry_row.dart';
 
 Fragment$MangaDto _manga(int id) => Fragment$MangaDto(

@@ -13,9 +13,12 @@ import '../../../../widgets/shell/detail_navigation_shell_screen.dart';
 import '../../search/settings_search_registry.dart';
 import '../../widgets/settings_group_card/settings_group_card.dart';
 import 'widgets/app_language/app_language_tile.dart';
+import 'widgets/entry_paging_style/entry_paging_style_tile.dart';
 import 'widgets/grid_cover_width_slider/grid_cover_width_slider.dart';
 import 'widgets/manga_thumbnail_backdrop/manga_thumbnail_backdrop_tile.dart';
+import 'widgets/navigation_bar/navigation_bar_settings.dart';
 import 'widgets/show_recommendations/show_recommendations_tile.dart';
+import 'widgets/show_series_rating/show_series_rating_tile.dart';
 
 class AppearanceScreen extends ConsumerWidget {
   const AppearanceScreen({super.key});
@@ -23,6 +26,8 @@ class AppearanceScreen extends ConsumerWidget {
   @override
   Widget build(context, ref) {
     final showRecommendations = ref.watch(showRecommendationsProvider);
+    final usesDesktopShell = context.usesDesktopShell;
+    final showNavigationSide = canChooseNavigationSide();
     final topBar = showsMergedTopBar(context);
     final title = Text(context.l10n.appearance);
     final scaffold = Scaffold(
@@ -50,14 +55,25 @@ class AppearanceScreen extends ConsumerWidget {
                       id: 'mangaGridSize',
                       child: GridCoverWidthSlider(),
                     ),
+                    SettingsHighlightTarget(
+                      id: 'entryPagingStyle',
+                      child: EntryPagingStyleTile(),
+                    ),
                   ],
                 ),
                 SettingsGroupHeading(label: context.l10n.seriesPage),
                 SettingsGroupCard(
                   children: [
+                    // The backdrop tile also switches the phone series header
+                    // layout, so it stays reachable in this fork (its blur is
+                    // dead code under the flat e-ink theme anyway).
                     const SettingsHighlightTarget(
                       id: 'mangaThumbnailBackdrop',
                       child: MangaThumbnailBackdropTile(),
+                    ),
+                    const SettingsHighlightTarget(
+                      id: 'showSeriesRating',
+                      child: ShowSeriesRatingTile(),
                     ),
                     const SettingsHighlightTarget(
                       id: 'showRecommendations',
@@ -70,6 +86,36 @@ class AppearanceScreen extends ConsumerWidget {
                       ),
                   ],
                 ),
+                if (!usesDesktopShell || showNavigationSide) ...[
+                  SettingsGroupHeading(label: context.l10n.navigationBar),
+                  SettingsGroupCard(
+                    children: [
+                      if (!usesDesktopShell) ...[
+                        const SettingsHighlightTarget(
+                          id: 'showNavUpdates',
+                          child: ShowNavUpdatesTile(),
+                        ),
+                        const SettingsHighlightTarget(
+                          id: 'showNavHistory',
+                          child: ShowNavHistoryTile(),
+                        ),
+                        const SettingsHighlightTarget(
+                          id: 'showNavDownloads',
+                          child: ShowNavDownloadsTile(),
+                        ),
+                        const SettingsHighlightTarget(
+                          id: 'alwaysShowNavLabels',
+                          child: AlwaysShowNavLabelsTile(),
+                        ),
+                      ],
+                      if (showNavigationSide)
+                        const SettingsHighlightTarget(
+                          id: 'navigationSide',
+                          child: NavigationSideTile(),
+                        ),
+                    ],
+                  ),
+                ],
               ],
             ),
           ),
