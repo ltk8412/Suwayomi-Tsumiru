@@ -19,7 +19,9 @@ import 'features/auth/presentation/reauth_banner.dart';
 import 'features/notifications/controller/notifications_controller.dart';
 import 'features/notifications/data/background/notification_worker.dart';
 import 'features/notifications/data/local_notification_service.dart';
+import 'features/settings/presentation/appearance/widgets/eink_mode/eink_mode_settings.dart';
 import 'features/settings/presentation/general/widgets/force_portrait_tile.dart';
+import 'features/settings/presentation/general/widgets/hide_status_bar_tile.dart';
 import 'features/settings/presentation/incognito/incognito_mode.dart';
 import 'global_providers/global_providers.dart';
 import 'l10n/generated/app_localizations.dart';
@@ -32,6 +34,7 @@ import 'utils/theme/app_theme_builder.dart';
 import 'widgets/app_progress.dart';
 import 'widgets/desktop/desktop_page_frame.dart';
 import 'widgets/desktop/desktop_window_scaffold.dart';
+import 'widgets/side_inset_safe_area.dart';
 import 'widgets/web_page_title.dart';
 
 class TsumiruApp extends HookConsumerWidget {
@@ -101,9 +104,13 @@ class TsumiruApp extends HookConsumerWidget {
 
     final appLocale = ref.watch(l10nProvider);
     applyForcePortrait(ref.watch(forcePortraitProvider).ifNull());
+    final einkMode = ref.watch(eInkModeProvider).ifNull();
     return MaterialApp.router(
+      themeAnimationStyle: einkMode ? AnimationStyle.noAnimation : null,
       builder: (context, child) {
-        final toastWrapped = FToastBuilder()(context, child);
+        final toastWrapped = AppSystemUiPolicy(
+          child: SideInsetSafeArea(child: FToastBuilder()(context, child)),
+        );
         return ScrollbarTheme(
           data: context.windowSizeClass >= WindowSizeClass.medium
               ? wideScreenScrollbarTheme(Theme.of(context).colorScheme)
@@ -141,7 +148,8 @@ class TsumiruApp extends HookConsumerWidget {
       debugShowCheckedModeBanner: false,
       theme: buildAppTheme(brightness: Brightness.light),
       themeMode: ThemeMode.light,
-      scrollBehavior: const AppScrollBehavior(),
+      // E-ink is always on: no glow/stretch overscroll effects.
+      scrollBehavior: const EinkScrollBehavior(),
       localizationsDelegates: const [
         AppLocalizations.delegate,
         // gen-l10n's list registers flutter/material's delegates, not material_ui's.
@@ -228,6 +236,22 @@ class _IncognitoNotificationBridge extends ConsumerWidget {
   }
 }
 
+/// E-ink panels smear with glow and stretch effects, so this drops both.
+class EinkScrollBehavior extends AppScrollBehavior {
+  const EinkScrollBehavior();
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) =>
+      const ClampingScrollPhysics();
+
+  @override
+  Widget buildOverscrollIndicator(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) => child;
+}
+
 /// Adds mouse and trackpad drag scrolling to the default wheel/touch behavior.
 class AppScrollBehavior extends MaterialScrollBehavior {
   const AppScrollBehavior();
@@ -253,13 +277,24 @@ class AppScrollBehavior extends MaterialScrollBehavior {
     if (context.windowSizeClass == WindowSizeClass.compact) {
       return super.buildScrollbar(context, child, details);
     }
+    final reservesGutter = desktopScrollReservesGutter(context);
+    final fullBleed =
+        context.getInheritedWidgetOfExactType<DesktopFullBleedScroll>() != null;
+    final direction = reservesGutter || fullBleed
+        ? desktopPageFrameDirection(context)
+        : null;
     return Scrollbar(
       controller: details.controller,
-      child: desktopScrollReservesGutter(context)
+      scrollbarOrientation: switch (direction) {
+        TextDirection.ltr => ScrollbarOrientation.right,
+        TextDirection.rtl => ScrollbarOrientation.left,
+        null => null,
+      },
+      child: reservesGutter
           ? Padding(
               padding: const EdgeInsetsDirectional.only(
                 end: kDesktopScrollbarGutter,
-              ),
+              ).resolve(direction),
               child: child,
             )
           : child,

@@ -21,6 +21,7 @@ class TimeoutHttpClient extends http.BaseClient {
     this.onConnectionFailure,
     this.isCurrentSession,
     this.retryHeaders,
+    this.resolveUrl,
     http.Client? inner,
   }) : _inner = inner ?? createFastConnectClient(kConnectionEstablishTimeout);
 
@@ -37,6 +38,10 @@ class TimeoutHttpClient extends http.BaseClient {
   final Future<Map<String, String>> Function(Map<String, String> headers)?
   retryHeaders;
 
+  /// The address each request is first sent to, read when it is sent rather
+  /// than when the client was built; null keeps the request's own URL.
+  final Future<Uri?> Function(http.BaseRequest request)? resolveUrl;
+
   final http.Client _inner;
 
   void _checkSession() {
@@ -46,7 +51,8 @@ class TimeoutHttpClient extends http.BaseClient {
   }
 
   @override
-  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+  Future<http.StreamedResponse> send(http.BaseRequest original) async {
+    final request = await _atResolvedUrl(original);
     if (request is http.MultipartRequest &&
         request.url.path.endsWith('/api/graphql') &&
         (request.headers['authorization']?.startsWith('Basic ') ?? false)) {
@@ -78,7 +84,7 @@ class TimeoutHttpClient extends http.BaseClient {
     }
     int attempt = 0;
     http.BaseRequest current = request;
-    var usedFailover = false;
+    var failoverTried = false;
     // A timed-out GraphQL mutation may already be applied; never replay it.
     final isMutation = _isMutationRequest(request);
 
@@ -86,19 +92,24 @@ class TimeoutHttpClient extends http.BaseClient {
       _checkSession();
       if (isMutation) return null;
 
+      // The failover is asked once per request. Another address gets one
+      // replay of its own, outside the retry budget; the same address is an
+      // ordinary retry. Every later failure counts against [retries], so a
+      // request that failed over still gives up when the network is gone.
       Uri? replacement;
-      if (!usedFailover && onConnectionFailure != null) {
+      if (!failoverTried && onConnectionFailure != null) {
+        failoverTried = true;
         _checkSession();
-        replacement = await onConnectionFailure!(current);
+        final selected = await onConnectionFailure!(current);
         _checkSession();
-        usedFailover = replacement != null && replacement != current.url;
+        if (selected != null && selected != current.url) replacement = selected;
       }
 
-      if (!usedFailover && attempt >= retries) return null;
+      if (replacement == null && attempt >= retries) return null;
       // Streamed/multipart bodies are single-use and can't be safely retried.
       final retryClone = _cloneRequest(current, url: replacement);
       if (retryClone == null) return null;
-      attempt++;
+      if (replacement == null) attempt++;
       recordDiagnostic(
         '[${DateTime.now().toIso8601String()}] http-retry: '
         'attempt=$attempt failover=${replacement != null} '
@@ -153,6 +164,22 @@ class TimeoutHttpClient extends http.BaseClient {
   void close() {
     _inner.close();
     super.close();
+  }
+
+  /// Moves a not-yet-sent request to the resolved address; uploads keep
+  /// their unread file streams, which only become single-use once sent.
+  Future<http.BaseRequest> _atResolvedUrl(http.BaseRequest original) async {
+    final url = await resolveUrl?.call(original);
+    if (url == null || url == original.url) return original;
+    if (original is http.MultipartRequest) {
+      return http.MultipartRequest(original.method, url)
+        ..headers.addAll(original.headers)
+        ..fields.addAll(original.fields)
+        ..files.addAll(original.files)
+        ..followRedirects = original.followRedirects
+        ..persistentConnection = original.persistentConnection;
+    }
+    return _cloneRequest(original, url: url) ?? original;
   }
 
   http.BaseRequest? _cloneRequest(http.BaseRequest original, {Uri? url}) {

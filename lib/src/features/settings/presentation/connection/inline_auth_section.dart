@@ -5,12 +5,11 @@
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
-import '../../../../constants/db_keys.dart';
-import '../../../../constants/endpoints.dart';
 import '../../../../constants/enum.dart';
 import '../../../../features/auth/data/auth_coordinator.dart';
 import '../../../../features/auth/data/auth_credentials_store.dart';
@@ -24,18 +23,15 @@ import '../../../../utils/platform/web_auth_mode.dart';
 import '../../../../widgets/app_progress.dart';
 import '../../../../widgets/popup_widgets/confirm_action.dart';
 import '../../../../widgets/popup_widgets/radio_list_popup.dart';
+import '../../../about/data/hosted_web_update.dart';
 import '../../../account/data/account_actions.dart';
-import '../../../account/data/account_providers.dart';
-import '../../../account/data/server_account_capability.dart';
-import '../../../account/domain/account_access.dart';
 import '../../../account/presentation/account_code_dialog.dart';
 import '../../../auth/data/auth_session_status.dart';
 import '../../../auth/presentation/auth_failure_text.dart';
 import '../../../offline/data/background/background_download_controller_shim.dart';
+import '../../../onboarding/data/server_resolver.dart';
 import '../../search/settings_search_registry.dart';
 import '../../widgets/settings_group_card/settings_group_card.dart';
-import '../server/widget/client/server_port_tile/server_port_tile.dart';
-import '../server/widget/client/server_url_tile/server_url_tile.dart';
 import '../server/widget/credential_popup/login_credentials_popup.dart';
 import 'prompt_sign_in.dart';
 
@@ -113,7 +109,9 @@ class ConnectionAuthWebHint extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final isWeb = ref.watch(isWebProvider);
-    if (!isWeb || ref.watch(webSameOriginProvider)) {
+    if (!isWeb ||
+        ref.watch(hostedWebProvider) ||
+        ref.watch(webSameOriginProvider)) {
       return const SizedBox.shrink();
     }
     return Padding(
@@ -137,30 +135,28 @@ class InlineAuthSection extends HookConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
-    final authType = ref.watch(authTypeKeyProvider) ?? AuthType.none;
+    final hosted = ref.watch(hostedWebProvider);
+    final probeResult = ref.watch(hostedWebProbeResultProvider);
+    final storedAuthType = ref.watch(authTypeKeyProvider) ?? AuthType.none;
+    final authType = hosted
+        ? (probeResult == HostedProbeResult.hostedUiLogin ||
+                  storedAuthType == AuthType.uiLogin
+              ? AuthType.uiLogin
+              : AuthType.none)
+        : storedAuthType;
     final needsReauth = ref.watch(needsReauthProvider);
     final storedUsername = ref.watch(authUsernameProvider);
 
     final signedIn =
-        authType != AuthType.none &&
+        storedAuthType != AuthType.none &&
         ref.watch(hasStoredCredentialsProvider) &&
         !needsReauth;
-    final probeBaseUrl = Endpoints.baseApi(
-      baseUrl: ref.watch(serverUrlProvider) ?? DBKeys.serverUrl.initial,
-      port: ref.watch(serverPortProvider),
-      addPort: ref.watch(serverPortToggleProvider).ifNull(),
-      appendApiToUrl: false,
-    );
-    final serverAccountCapability = useServerAccountCapability(
+    final probeBaseUrl = resolveSignInBaseUrl(ref, watch: true);
+    final showAccountCodes = useShowAccountCodes(
       ref,
-      probeBaseUrl,
-      authType,
+      baseUrl: probeBaseUrl,
+      authType: authType,
     );
-    final showAccountCodes =
-        authType == AuthType.uiLogin &&
-        ref.watch(settledAccountAccessProvider).capability !=
-            AccountCapability.unsupported &&
-        serverAccountCapability != AccountCapability.unsupported;
 
     final username = useTextEditingController(text: storedUsername ?? '');
     final password = useTextEditingController();
@@ -170,12 +166,7 @@ class InlineAuthSection extends HookConsumerWidget {
     final isError = useState(false);
 
     // Use the server root: sign-in and probes append /login.html and api/graphql.
-    String resolvedBaseUrl() => Endpoints.baseApi(
-      baseUrl: ref.read(serverUrlProvider) ?? DBKeys.serverUrl.initial,
-      port: ref.read(serverPortProvider),
-      addPort: ref.read(serverPortToggleProvider).ifNull(),
-      appendApiToUrl: false,
-    );
+    String resolvedBaseUrl() => resolveSignInBaseUrl(ref);
 
     Future<void> testConnection() async {
       if (username.text.trim().isEmpty || password.text.isEmpty) {
@@ -228,6 +219,9 @@ class InlineAuthSection extends HookConsumerWidget {
           serverBaseUrl: resolvedBaseUrl(),
           username: username.text.trim(),
           password: password.text,
+          onAuthenticated: () {
+            if (context.mounted) TextInput.finishAutofillContext();
+          },
         );
         if (!context.mounted) return;
         password.clear();
@@ -292,7 +286,10 @@ class InlineAuthSection extends HookConsumerWidget {
       return null;
     }, [authType]);
 
-    if (accountMode && signedIn) return const SizedBox.shrink();
+    final showSignedIn = signedIn && !busy.value;
+
+    if (accountMode && showSignedIn) return const SizedBox.shrink();
+    if (hosted && authType == AuthType.none) return const SizedBox.shrink();
 
     Padding pad(Widget child) =>
         Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 4), child: child);
@@ -301,12 +298,14 @@ class InlineAuthSection extends HookConsumerWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (!accountMode) ...[
-          SettingsGroupHeading(label: context.l10n.authentication),
-          const SettingsGroupCard(children: [ConnectionAuthTypeTile()]),
-          const ConnectionAuthWebHint(),
+          SettingsGroupHeading(label: context.l10n.authentication, first: hosted),
+          if (!hosted) ...[
+            const SettingsGroupCard(children: [ConnectionAuthTypeTile()]),
+            const ConnectionAuthWebHint(),
+          ],
         ],
         if (authType != AuthType.none) ...[
-          if (signedIn) ...[
+          if (showSignedIn) ...[
             ListTile(
               title: Text(context.l10n.connectionAuthSignedIn),
               subtitle: (storedUsername != null && storedUsername.isNotBlank)
@@ -330,28 +329,48 @@ class InlineAuthSection extends HookConsumerWidget {
                   ),
                 ),
               ),
-            pad(
-              TextField(
-                controller: username,
-                autocorrect: false,
-                enableSuggestions: false,
-                decoration: InputDecoration(
-                  labelText: context.l10n.userName,
-                  border: const OutlineInputBorder(),
-                  prefixIcon: const Icon(FluentIcons.person_24_regular),
+            AbsorbPointer(
+              key: const ValueKey('inline_auth_fields'),
+              absorbing: busy.value,
+              child: AutofillGroup(
+                onDisposeAction: AutofillContextAction.cancel,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    pad(
+                      TextField(
+                        controller: username,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        textInputAction: TextInputAction.next,
+                        autofillHints: const [AutofillHints.username],
+                        decoration: InputDecoration(
+                          labelText: context.l10n.userName,
+                          border: const OutlineInputBorder(),
+                          prefixIcon: const Icon(FluentIcons.person_24_regular),
+                        ),
+                      ),
+                    ),
+                    pad(
+                      TextField(
+                        controller: password,
+                        obscureText: true,
+                        autocorrect: false,
+                        enableSuggestions: false,
+                        textInputAction: TextInputAction.done,
+                        autofillHints: const [AutofillHints.password],
+                        decoration: InputDecoration(
+                          labelText: context.l10n.password,
+                          border: const OutlineInputBorder(),
+                          prefixIcon: const Icon(
+                            FluentIcons.lock_closed_24_regular,
+                          ),
+                        ),
+                        onSubmitted: (_) => signIn(),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-            ),
-            pad(
-              TextField(
-                controller: password,
-                obscureText: true,
-                decoration: InputDecoration(
-                  labelText: context.l10n.password,
-                  border: const OutlineInputBorder(),
-                  prefixIcon: const Icon(FluentIcons.lock_closed_24_regular),
-                ),
-                onSubmitted: (_) => signIn(),
               ),
             ),
             if (showAccountCodes)
@@ -362,7 +381,7 @@ class InlineAuthSection extends HookConsumerWidget {
                       onPressed: busy.value || testing.value
                           ? null
                           : () => openCodeDialog(AccountCodeMode.registration),
-                      child: Text(context.l10n.accountRegistrationTitle),
+                      child: Text(context.l10n.accountUseInviteCode),
                     ),
                     TextButton(
                       onPressed: busy.value || testing.value

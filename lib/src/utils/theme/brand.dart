@@ -98,6 +98,14 @@ Color brandSuccessColor(Brightness brightness) => brightness == Brightness.dark
 Color brandStarColor(Brightness brightness) =>
     brightness == Brightness.dark ? Colors.amber : const Color(0xFFB7791F);
 
+/// Read rows differ by color, not transparency, on e-ink panels.
+Color readDimColor(BuildContext context) {
+  final cs = Theme.of(context).colorScheme;
+  return BrandColors.of(context).flat
+      ? const Color(0xFF737373)
+      : cs.onSurface.withValues(alpha: 0.38);
+}
+
 /// Colors over cover art remain independent of the app theme.
 abstract final class OnImage {
   static const text = Colors.white;
@@ -361,8 +369,13 @@ class BrandFilledCircleButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final enabled = onPressed != null;
+    final flat = BrandColors.of(context).flat;
     return DecoratedBox(
-      decoration: BoxDecoration(shape: BoxShape.circle, color: color),
+      decoration: BoxDecoration(
+        shape: BoxShape.circle,
+        color: color,
+        border: flat ? Border.all(color: cs.outline) : null,
+      ),
       child: Material(
         color: Colors.transparent,
         shape: const CircleBorder(),

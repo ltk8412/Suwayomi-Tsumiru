@@ -6,7 +6,7 @@
 
 import 'dart:math';
 
-import '../constants/app_sizes.dart';
+import '../../constants/app_sizes.dart';
 
 /// A run of consecutive display entries that share one optional full-width
 /// header. Blocks are contiguous and cover entries 0..N-1 in order.

@@ -43,7 +43,6 @@ import 'widgets/big_screen_manga_details.dart';
 import 'widgets/chapter_context_menu.dart';
 import 'widgets/edit_manga_category_dialog.dart';
 import 'widgets/manga_chapter_organizer.dart';
-import 'widgets/manga_description.dart';
 import 'widgets/manga_notes_dialog.dart';
 import 'widgets/series_header.dart';
 import 'widgets/series_info_column.dart';
@@ -229,9 +228,9 @@ class MangaDetailsScreen extends HookConsumerWidget {
     latestManga.value = manga;
     final libraryChecked = useRef(false);
     void refreshLibraryAfterExit() {
-      if (libraryChecked.value || categoryId == null) return;
+      if (libraryChecked.value) return;
       libraryChecked.value = true;
-      final id = categoryId!;
+      final id = categoryId;
       final current = latestManga.value;
       // Every action re-fetches the series; mid-refetch, assume it changed.
       final fresh = current.isLoading ? null : current.value;
@@ -243,9 +242,17 @@ class MangaDetailsScreen extends HookConsumerWidget {
             .value
             ?.where((m) => m.id == mangaId)
             .firstOrNull;
-        if (!libraryEntryOutdated(listed, fresh)) return;
+        if (!shouldRefreshLibraryOnMangaExit(
+          categoryId: id,
+          listed: listed,
+          fresh: fresh,
+        )) {
+          return;
+        }
         providerContainer.invalidate(libraryMangaListProvider);
-        providerContainer.invalidate(categoryMangaListProvider(id));
+        if (id != null) {
+          providerContainer.invalidate(categoryMangaListProvider(id));
+        }
       });
     }
 
@@ -316,9 +323,10 @@ class MangaDetailsScreen extends HookConsumerWidget {
                 onPressed: () {
                   showModalBottomSheet(
                     context: context,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: KBorderRadius.rT16.radius,
-                    ),
+                    shape: context.theme.bottomSheetTheme.shape ??
+                        RoundedRectangleBorder(
+                          borderRadius: KBorderRadius.rT16.radius,
+                        ),
                     clipBehavior: Clip.hardEdge,
                     builder: (_) => MangaChapterOrganizer(mangaId: mangaId),
                     sheetAnimationStyle: context.motionStyle,
@@ -328,9 +336,10 @@ class MangaDetailsScreen extends HookConsumerWidget {
               ),
             if (!twoColumn)
               PopupMenuButton(
-                shape: RoundedRectangleBorder(
-                  borderRadius: KBorderRadius.r16.radius,
-                ),
+                shape: context.theme.popupMenuTheme.shape ??
+                    RoundedRectangleBorder(
+                      borderRadius: KBorderRadius.r16.radius,
+                    ),
                 icon: const Icon(FluentIcons.more_vertical_24_regular),
                 itemBuilder: (context) => [
                   if (ref.watch(showRecommendationsProvider).ifNull(true) &&
@@ -369,10 +378,10 @@ class MangaDetailsScreen extends HookConsumerWidget {
                         label: context.l10n.share,
                       ),
                     ),
-                  if (data != null)
+                  if (data?.realUrl.isNotBlank == true)
                     PopupMenuItem(
                       onTap: () =>
-                          MangaDescription.openInBrowser(context, ref, data),
+                          openServerWebView(context, ref, data?.realUrl),
                       child: ChapterMenuRow(
                         icon: FluentIcons.globe_24_regular,
                         label: context.l10n.webView,
@@ -444,7 +453,10 @@ class MangaDetailsScreen extends HookConsumerWidget {
                                 : Color.lerp(Colors.transparent, surface, t),
                             elevation: 0,
                             scrolledUnderElevation: 0,
-                            flexibleSpace: twoColumn || t >= 1
+                            flexibleSpace:
+                                twoColumn ||
+                                    t >= 1 ||
+                                    BrandColors.of(context).flat
                                 ? null
                                 : DecoratedBox(
                                     decoration: BoxDecoration(
@@ -567,30 +579,22 @@ class MangaDetailsScreen extends HookConsumerWidget {
               ),
             ),
           );
-          if (topBar && !twoColumn && selectedChapters.value.isNotEmpty) {
-            return TopBarSlot(
-              slotKey: 'selection',
-              content: DesktopTitleSlot(
-                leading: IconButton(
-                  onPressed: () => selectedChapters.value = ({}),
-                  icon: const Icon(FluentIcons.dismiss_24_regular),
-                ),
-                title: Text(
-                  context.l10n.numSelected(selectedChapters.value.length),
-                ),
-                actions: selectionActions,
-              ),
-              minWidth: titleTopBarSlotMinWidth(selectionActions.length),
-              child: scaffold,
-            );
-          }
+          final selectingSlot = !twoColumn && selectedChapters.value.isNotEmpty;
           return titleTopBarSlot(
             topBar: topBar,
-            leading: detailNavigationBackButton(context),
-            title: twoColumn
+            slotKey: selectingSlot ? 'selection' : 'default',
+            leading: selectingSlot
+                ? IconButton(
+                    onPressed: () => selectedChapters.value = ({}),
+                    icon: const Icon(FluentIcons.dismiss_24_regular),
+                  )
+                : detailNavigationBackButton(context),
+            title: selectingSlot
+                ? Text(context.l10n.numSelected(selectedChapters.value.length))
+                : twoColumn
                 ? SeriesAppBarTitle(title: data?.title ?? context.l10n.manga)
                 : Text(data?.title ?? context.l10n.manga),
-            actions: pageActions,
+            actions: selectingSlot ? selectionActions : pageActions,
             child: scaffold,
           );
         },
@@ -631,7 +635,8 @@ class MultiSelectPopupButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return PopupMenuButton(
-      shape: RoundedRectangleBorder(borderRadius: KBorderRadius.r16.radius),
+      shape: context.theme.popupMenuTheme.shape ??
+          RoundedRectangleBorder(borderRadius: KBorderRadius.r16.radius),
       icon: const Icon(FluentIcons.more_vertical_24_regular),
       itemBuilder: (context) => [
         PopupMenuItem(

@@ -70,6 +70,18 @@ void main() {
     }
   });
 
+  test('e-ink paper palettes meet text contrast', () {
+    for (final brightness in Brightness.values) {
+      final t = tokensFor(brightness);
+      _expectRatio(t.ink, t.bg, 7.0, 'ink/bg ($brightness)');
+      _expectRatio(t.muted, t.bg, 4.5, 'muted/bg ($brightness)');
+      final fill = t.accentFill;
+      if (fill != null) {
+        _expectRatio(t.ink, fill, 7.0, 'ink/accentFill ($brightness)');
+      }
+    }
+  });
+
   test('dark selected states meet WCAG contrast', () {
     final theme = buildAppTheme(brightness: Brightness.dark);
     final s = theme.colorScheme;

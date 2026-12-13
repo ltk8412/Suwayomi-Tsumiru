@@ -15,6 +15,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../../../../../constants/enum.dart';
 import '../../../../../../utils/crash/diagnostics.dart';
 import '../../../../../../utils/motion/reduce_motion.dart';
+import '../../../../../../utils/theme/brand.dart';
 import '../../../../../../widgets/custom_circular_progress_indicator.dart';
 import '../reader_wrapper.dart';
 import 'double_page_view.dart';
@@ -628,7 +629,8 @@ class _PagedReaderViewportState extends State<PagedReaderViewport>
 
     if (_dragOwner == null && _totalDrag.distance > _touchSlop) {
       // Only claim panning on an axis with room; cross-axis drift must not swallow a page-turn swipe.
-      if (_currentZoomOrNull?.canPanAlong(_totalDrag) ?? false) {
+      if (_dragOffset == 0 &&
+          (_currentZoomOrNull?.canPanAlong(_totalDrag) ?? false)) {
         _dragOwner = _DragOwner.page;
       } else {
         if (!_isMainAxisDrag(_totalDrag)) return;
@@ -641,24 +643,34 @@ class _PagedReaderViewportState extends State<PagedReaderViewport>
         final pageDelta = previousOwner == null ? _totalDrag : delta;
         final zoom = _currentZoomOrNull;
         if (zoom == null) {
-          final dragDelta = previousOwner == null
-              ? _mainAxisDelta(_totalDrag)
-              : _mainAxisDelta(delta);
+          final dragDelta = _mainAxisDelta(pageDelta);
           _dragOwner = _DragOwner.pager;
           _applyPagerDragDelta(dragDelta);
-        } else if (!zoom.panBy(pageDelta) && _isMainAxisDrag(_totalDrag)) {
-          final dragDelta = previousOwner == null
-              ? _mainAxisDelta(_totalDrag)
-              : _mainAxisDelta(delta);
+        } else if (!zoom.panBy(pageDelta) &&
+            _isMainAxisDrag(_totalDrag) &&
+            _isMainAxisDrag(pageDelta) &&
+            _mainAxisDelta(pageDelta) != 0) {
+          final dragDelta = _mainAxisDelta(pageDelta);
           _dragOwner = _DragOwner.pager;
           _applyPagerDragDelta(dragDelta);
         }
         break;
       case _DragOwner.pager:
-        final dragDelta = previousOwner == null
-            ? _mainAxisDelta(_totalDrag)
-            : _mainAxisDelta(delta);
-        _applyPagerDragDelta(dragDelta);
+        final dragOffsetDelta = previousOwner == null ? _totalDrag : delta;
+        final dragDelta = _mainAxisDelta(dragOffsetDelta);
+        final nextOffset = _dragOffset + dragDelta;
+        final zoom = _currentZoomOrNull;
+        if (zoom != null &&
+            _dragOffset * nextOffset <= 0 &&
+            zoom.canPanBy(_mainAxisOffset(nextOffset))) {
+          if (_dragOffset != 0) {
+            setState(() => _dragOffset = 0);
+          }
+          _dragOwner = _DragOwner.page;
+          zoom.panBy(_replaceMainAxis(dragOffsetDelta, nextOffset));
+        } else {
+          _applyPagerDragDelta(dragDelta);
+        }
         break;
       case null:
         break;
@@ -967,7 +979,11 @@ class _PagedReaderViewportState extends State<PagedReaderViewport>
     final signedVelocity = -releaseVelocity * _axisSign;
     if (signedDistance.abs() > _touchSlop &&
         signedVelocity.abs() > _pageTurnVelocity) {
-      _animateToDisplay(_displayIndex + (signedVelocity > 0 ? 1 : -1));
+      if ((signedDistance > 0) == (signedVelocity > 0)) {
+        _animateToDisplay(_displayIndex + (signedVelocity > 0 ? 1 : -1));
+      } else {
+        _animateOffsetTo(0);
+      }
       return;
     }
 
@@ -989,6 +1005,14 @@ class _PagedReaderViewportState extends State<PagedReaderViewport>
   double _mainAxisDelta(Offset offset) =>
       widget.axis == Axis.horizontal ? offset.dx : offset.dy;
 
+  Offset _mainAxisOffset(double delta) =>
+      widget.axis == Axis.horizontal ? Offset(delta, 0) : Offset(0, delta);
+
+  Offset _replaceMainAxis(Offset offset, double main) =>
+      widget.axis == Axis.horizontal
+      ? Offset(main, offset.dy)
+      : Offset(offset.dx, main);
+
   double _crossAxisDelta(Offset offset) =>
       widget.axis == Axis.horizontal ? offset.dy : offset.dx;
 
@@ -998,6 +1022,7 @@ class _PagedReaderViewportState extends State<PagedReaderViewport>
   void _settlePagePan(Offset releaseVelocity) {
     final zoom = _currentZoomOrNull;
     if (zoom == null) return;
+    if (BrandColors.of(context).flat) return;
     final speed = releaseVelocity.distance;
     if (!zoom.isActive || speed < _panFlingVelocity) return;
 

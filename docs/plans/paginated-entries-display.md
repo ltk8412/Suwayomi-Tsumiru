@@ -68,8 +68,8 @@ migration screen, downloads queue, reader (already paginated), OPDS.
 
 | Piece | Location | Notes |
 |---|---|---|
-| Page-capacity math + windowing | `lib/src/utils/entry_pagination.dart` | Pure, unit-testable: `gridPageCapacity(...)`, `listPageCapacity(...)`, greedy `computePageStarts(items, costFn)` supporting header costs, `PageWindow` slicing + clamping |
-| Pager bar widget | `lib/src/widgets/entry_pager_bar.dart` | `EntryPagerBar({page, pageCount?, onPrevious, onNext})` |
+| Page-capacity math + windowing | `lib/src/widgets/entry_paging/entry_pagination.dart` | Pure, unit-testable: `gridPageCapacity(...)`, `listPageCapacity(...)`, greedy `computePageStarts(items, costFn)` supporting header costs, `PageWindow` slicing + clamping |
+| Pager bar widget | `lib/src/widgets/entry_paging/entry_pager_bar.dart` | `EntryPagerBar({page, pageCount?, onPrevious, onNext})` |
 | l10n keys | `lib/src/l10n/app_en.arb` | `pageXofY` ("Page {current} of {total}"), `pageX` ("Page {current}"); regenerate with `flutter gen-l10n` |
 | Tab swipe opt-out | `lib/src/widgets/touch_tab_pager.dart` | Add `swipeable` flag (default keeps current behaviour); Library passes `false` so horizontal swipes flip pages |
 
@@ -148,11 +148,12 @@ Chunks 2–4 are independent and can proceed in parallel after chunk 1.
 - Fetch batches on Updates stay at 50 rows (`updates_repository.dart`
   unchanged); display pages are computed-size windows over the fetched buffer,
   same as Browse. The display limit requirement holds at the display layer.
-- Shared machinery landed as `lib/src/utils/entry_pagination.dart`
+- Shared machinery landed as `lib/src/widgets/entry_paging/entry_pagination.dart`
   (`EntryBlock`, `pageStartsForBlocks`, `coverGridPageLayout`),
-  `lib/src/utils/entry_page_index.dart` (`EntryPageIndex`),
-  `lib/src/widgets/paginated_entries.dart` (`PaginatedEntries`),
-  `lib/src/widgets/entry_pager_bar.dart`, `lib/src/widgets/page_flip_surface.dart`.
+  `lib/src/widgets/entry_paging/entry_page_index.dart` (`EntryPageIndex`),
+  `lib/src/widgets/entry_paging/paginated_entries.dart` (`PaginatedEntries`),
+  `lib/src/widgets/entry_paging/entry_pager_bar.dart`,
+  `lib/src/widgets/entry_paging/page_flip_surface.dart`.
 - Library adds `library_entry_layout.dart` (columns / row extent / row spacing
   mirroring the grid delegates); sections view paginates as a flattened flow
   with repeated running headers, exactly as planned.

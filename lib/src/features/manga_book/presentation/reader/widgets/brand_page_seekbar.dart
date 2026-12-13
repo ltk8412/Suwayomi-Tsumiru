@@ -54,6 +54,7 @@ class BrandPageSeekBar extends StatelessWidget {
     if (maxValue < 1) return const SizedBox.shrink();
     final cs = context.theme.colorScheme;
     final brand = BrandColors.of(context);
+    final flat = brand.flat;
     final lastIndex = max(maxValue - 1, 1);
     final progress = (currentValue / lastIndex).clamp(0.0, 1.0);
     final position = inverted ? 1 - progress : progress;
@@ -80,7 +81,7 @@ class BrandPageSeekBar extends StatelessWidget {
               gradient: brand.gradient,
               onGradient: brand.onGradient,
               count: maxValue,
-              flat: brand.flat,
+              flat: flat,
             ),
           ),
         );
@@ -128,7 +129,7 @@ class BrandPageSeekBar extends StatelessWidget {
     return Card(
       color:
           capsuleColor ??
-          (brand.flat
+          (flat
               ? cs.surface
               : context.theme.appBarTheme.backgroundColor?.withValues(
                   alpha: .7,
@@ -166,9 +167,9 @@ class _SeekPainter extends CustomPainter {
   final ColorScheme scheme;
   final Gradient gradient;
   final Color onGradient;
-  final bool flat;
 
   final int count;
+  final bool flat;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -196,7 +197,9 @@ class _SeekPainter extends CustomPainter {
     if ((horizontal ? filled.width : filled.height) > 0.5) {
       canvas.drawRRect(
         RRect.fromRectAndRadius(filled, radius),
-        Paint()..shader = gradient.createShader(filled),
+        flat
+            ? (Paint()..color = scheme.primary)
+            : (Paint()..shader = gradient.createShader(filled)),
       );
     }
 
@@ -263,5 +266,6 @@ class _SeekPainter extends CustomPainter {
       old.scheme != scheme ||
       old.gradient != gradient ||
       old.onGradient != onGradient ||
-      old.count != count;
+      old.count != count ||
+      old.flat != flat;
 }

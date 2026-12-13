@@ -158,6 +158,7 @@ class MigrationBulkRunBody extends HookConsumerWidget {
           options: data.options,
           sources: sources.value ?? const [],
           extraSearchQuery: data.extraSearchQuery,
+          deepSearch: data.deepSearch,
           onSourceRemoved: (id) => reconcileMangaContainer(container, id),
         );
       } catch (_) {
@@ -479,6 +480,19 @@ class MigrationBulkRunBody extends HookConsumerWidget {
       showDragHandle: true,
       builder: (_) => MigrationConfigSheet(
         isSingleEntry: r.entries.length == 1,
+        showSearchOptions: false,
+        initialConfig: MigrationRunConfig(
+          migrateChapters: r.options.migrateChapters,
+          migrateCategories: r.options.migrateCategories,
+          migrateTracking: r.options.migrateTracking,
+          migrateReaderSettings: r.options.migrateReaderSettings,
+          migrateOfflineSettings: r.options.migrateOfflineSettings,
+          migrateDownloads: r.options.migrateDownloads,
+          deleteOldDownloads: r.options.deleteOldDownloads,
+          hideUnmatched: hideUnmatched.value,
+          hideWithoutUpdates: hideWithoutUpdates.value,
+          deepSearch: data.deepSearch,
+        ),
         onStart: (config, _) {
           Navigator.of(context).pop();
           hideUnmatched.value = config.hideUnmatched;
@@ -490,6 +504,7 @@ class MigrationBulkRunBody extends HookConsumerWidget {
             migrateReaderSettings: config.migrateReaderSettings,
             migrateOfflineSettings: config.migrateOfflineSettings,
             migrateDownloads: config.migrateDownloads,
+            deleteOldDownloads: config.deleteOldDownloads,
           );
         },
       ),
@@ -1178,23 +1193,27 @@ class _MangaCard extends StatelessWidget {
                 right: 0,
                 bottom: 0,
                 child: Container(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        Colors.transparent,
-                        Colors.black.withValues(alpha: 0.75),
-                      ],
-                    ),
-                  ),
+                  decoration: BrandColors.of(context).flat
+                      ? const BoxDecoration(color: Colors.white)
+                      : BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Colors.transparent,
+                              Colors.black.withValues(alpha: 0.75),
+                            ],
+                          ),
+                        ),
                   padding: const EdgeInsets.all(6),
                   child: Text(
                     title,
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.labelMedium?.copyWith(
-                      color: OnImage.text,
+                      color: BrandColors.of(context).flat
+                          ? Colors.black
+                          : OnImage.text,
                     ),
                   ),
                 ),

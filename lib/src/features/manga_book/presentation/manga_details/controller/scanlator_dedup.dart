@@ -6,14 +6,12 @@
 
 import 'package:collection/collection.dart';
 
-import '../../../../../utils/extensions/custom_extensions.dart';
 import '../../../domain/chapter/chapter_model.dart';
+import '../../../domain/manga/manga_model.dart' show scanlatorGroupName;
 
-/// Group key for chapters with no scanlator; displayed via l10n as "Unknown".
-const String kUnknownScanlatorGroup = '';
+export '../../../domain/manga/manga_model.dart' show kUnknownScanlatorGroup;
 
-String scanlatorGroupOf(ChapterDto c) =>
-    c.scanlator.isNotBlank ? c.scanlator! : kUnknownScanlatorGroup;
+String scanlatorGroupOf(ChapterDto c) => scanlatorGroupName(c.scanlator);
 
 /// Filters by scanlator without assuming that equal chapter numbers identify
 /// alternate releases. Every row from a preferred group survives, including
@@ -33,17 +31,12 @@ List<ChapterDto> filterPreferredScanlators(
   ];
 }
 
-String _normalizedChapterName(String name) =>
-    name.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
-
 bool _canConfidentlyMatch(ChapterDto previous, ChapterDto chapter) {
   if (!(previous.chapterNumber >= 0) || !(chapter.chapterNumber >= 0)) {
     return false;
   }
-  return previous.chapterNumber == chapter.chapterNumber &&
-      _normalizedChapterName(previous.name) ==
-          _normalizedChapterName(chapter.name) &&
-      scanlatorGroupOf(previous) != scanlatorGroupOf(chapter);
+  if (previous.chapterNumber != chapter.chapterNumber) return false;
+  return scanlatorGroupOf(previous) != scanlatorGroupOf(chapter);
 }
 
 /// Preserve intervening source-order rows so separate numbering runs cannot merge.
@@ -63,7 +56,8 @@ List<List<ChapterDto>> _confidentReleaseGroups(List<ChapterDto> chapters) {
     final groupAlreadyPresent = current.any(
       (candidate) => scanlatorGroupOf(candidate) == scanlatorGroupOf(chapter),
     );
-    if (!groupAlreadyPresent && _canConfidentlyMatch(current.last, chapter)) {
+    if (!groupAlreadyPresent &&
+        _canConfidentlyMatch(current.last, chapter)) {
       current.add(chapter);
     } else {
       releaseGroups.add([chapter]);
@@ -109,9 +103,9 @@ ChapterDto _pickReaderRelease(
 }
 
 /// Builds the reader path without globally grouping equal chapter numbers.
-/// Only adjacent source-order rows with the same normalized name and number,
-/// and with distinct scanlators, are considered alternate releases. Anything
-/// uncertain remains an independent reader entry.
+/// Only adjacent source-order rows with the same number and distinct
+/// scanlators are considered alternate releases, regardless of name.
+/// Anything uncertain remains an independent reader entry.
 List<ChapterDto> applyReaderSessionScanlator(
   List<ChapterDto> chapters, {
   required String scanlatorGroup,

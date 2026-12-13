@@ -9,9 +9,9 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
 
-import '../utils/entry_page_index.dart';
-import '../utils/entry_pagination.dart';
+import 'entry_page_index.dart';
 import 'entry_pager_bar.dart';
+import 'entry_pagination.dart';
 import 'page_flip_surface.dart';
 
 /// Shared body for paginated entry displays: computes the current page window

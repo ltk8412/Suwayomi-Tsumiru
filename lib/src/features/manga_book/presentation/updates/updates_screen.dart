@@ -4,7 +4,10 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this
 // file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+import 'dart:math' as math;
+
 import 'package:fluentui_system_icons/fluentui_system_icons.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hooks/flutter_hooks.dart';
 import 'package:hooks_riverpod/hooks_riverpod.dart';
@@ -12,25 +15,30 @@ import 'package:infinite_scroll_pagination/infinite_scroll_pagination.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../../constants/app_sizes.dart';
-import '../../../../constants/db_keys.dart';
+import '../../../../constants/enum.dart';
 import '../../../../routes/router_config.dart';
-import '../../../../utils/entry_page_index.dart';
-import '../../../../utils/entry_pagination.dart';
+import '../../../../utils/entry_paging_controller.dart';
 import '../../../../utils/extensions/custom_extensions.dart';
 import '../../../../utils/hooks/paging_controller_hook.dart';
 import '../../../../utils/motion/reduce_motion.dart';
 import '../../../../widgets/custom_circular_progress_indicator.dart';
 import '../../../../widgets/desktop/desktop_page_frame.dart';
 import '../../../../widgets/desktop/desktop_top_bar.dart';
+import '../../../../widgets/eink_paging/eink_paged_list.dart';
 import '../../../../widgets/emoticons.dart';
+import '../../../../widgets/entry_paging/entry_paging.dart';
 import '../../../../widgets/inline_retry_row.dart';
-import '../../../../widgets/paginated_entries.dart';
+import '../../../../widgets/shell/detail_navigation_shell_screen.dart';
+import '../../../auth/data/auth_state.dart';
 import '../../../library/presentation/library/controller/library_controller.dart';
+import '../../../library/presentation/library/controller/library_manga_list.dart';
 import '../../../library/presentation/library/widgets/desktop_library_panels.dart';
 import '../../../library/presentation/library/widgets/desktop_library_toolbar.dart';
+import '../../../offline/data/server_reachability.dart';
 import '../../../quick_open/presentation/unified_search/desktop_search_field.dart';
 import '../../../quick_open/presentation/unified_search/phone_search_view.dart';
 import '../../../quick_open/presentation/unified_search/unified_search_providers.dart';
+import '../../../settings/presentation/appearance/widgets/eink_mode/eink_mode_settings.dart';
 import '../../../settings/presentation/appearance/widgets/grid_cover_width_slider/grid_cover_width_slider.dart';
 import '../../../settings/presentation/library/widgets/persistent_search_bar/persistent_search_bar.dart';
 import '../../../settings/presentation/syncyomi/syncyomi_sync.dart';
@@ -47,6 +55,7 @@ import '../manga_details/widgets/chapter_selection_header.dart';
 import '../reader/controller/reader_controller.dart';
 import 'controller/updates_filter_controller.dart';
 import 'controller/updates_grouping_controller.dart';
+import 'controller/updates_new_chapter_badge.dart';
 import 'widgets/chapter_manga_grouped_tile.dart';
 import 'widgets/chapter_manga_list_tile.dart';
 import 'widgets/updates_filter.dart';
@@ -55,35 +64,6 @@ import 'widgets/updates_grid_card.dart';
 import 'widgets/updates_row_actions.dart';
 
 const _kUpdatesCardSubtitleExtent = 22.0;
-
-/// Rendered height of `_dateHeading`, charged against the page budget for
-/// every date heading (including the running heading of a mid-day page).
-///
-/// Phone: a one-line-title `ListTile` hits its default target tile height of
-/// 56 px (the `bodyLarge` title line of 24 px plus `minVerticalPadding` of
-/// 8 px per side stays below it). Desktop: the same 24 px text line inside
-/// the heading's 16+8 px contentPadding, i.e. 48 px. Budgeting the taller
-/// phone figure keeps pages inside the viewport on both shells.
-const kUpdatesDateHeadingExtent = 56.0;
-
-/// Nominal height of one `ChapterMangaListTile` row: 8 px vertical padding
-/// around the tallest common child — the 56×80 cover (a two-line title plus
-/// one-line chapter name column tops out at 76 px, under the cover).
-const _kUpdatesListTileExtent = 96.0;
-
-/// Nominal height of a collapsed `ChapterMangaGroupedTile`: the list row
-/// plus the head tile's "Show N more" line (2 px top padding + a 16 px label
-/// row) once a two-line title pushes the text column past the cover — 94 px
-/// of content plus 16 px padding.
-const _kUpdatesGroupedTileExtent = 110.0;
-
-/// Nominal height of an expanded `ChapterMangaGroupedTile`: the collapsed
-/// row plus two tail rows. A tail row is 6 px padding + ~24 px of content on
-/// phones and gains ~40 px of hover action buttons on the desktop shell, so
-/// the budget uses the taller desktop figure (~52 px per tail). Groups with
-/// more visible tails run taller; the page surface stays scrollable as the
-/// safety valve.
-const _kUpdatesExpandedGroupedTileExtent = 214.0;
 
 Widget _dateHeading(BuildContext context, String label, {bool first = false}) {
   final desktop = isOnDesktopPage(context);
@@ -131,6 +111,12 @@ class _UpdatesPagedList extends StatefulWidget {
     required this.resetList,
     required this.refetchChapter,
     required this.lastUpdatedAboveList,
+    required this.pagingStyle,
+    this.einkMode = false,
+    this.einkResetKey,
+    this.einkTopBanner,
+    this.einkBottomBar,
+    this.lastSelectedChapterId,
   });
 
   final ServerPagingController<ChapterWithMangaDto> controller;
@@ -146,6 +132,16 @@ class _UpdatesPagedList extends StatefulWidget {
   final Future<ChapterDto?> Function(int chapterId) refetchChapter;
 
   final bool lastUpdatedAboveList;
+  /// Which paged layout this list renders with; `tsumiruPages` (the fork's
+  /// viewport pages) is the default branch.
+  final EntryPagingStyle pagingStyle;
+  final bool einkMode;
+  final Object? einkResetKey;
+  /// Banner above the entries and selection bar below them; both layouts use
+  /// them (the fork path renders them itself).
+  final Widget? einkTopBanner;
+  final Widget? einkBottomBar;
+  final ValueNotifier<int?>? lastSelectedChapterId;
 
   @override
   State<_UpdatesPagedList> createState() => _UpdatesPagedListState();
@@ -157,6 +153,7 @@ class _UpdatesPagedListState extends State<_UpdatesPagedList> {
   List<ChapterWithMangaDto>? _memoItems;
   List<UpdatesGroupedEntry>? _memoGroups;
   Map<int, int>? _memoHeadIndex;
+  Map<int, int>? _memoGroupFlatIndex;
   Set<int>? _memoHeaderIndices;
   Map<int, UpdatesDaySection>? _memoSections;
 
@@ -164,6 +161,7 @@ class _UpdatesPagedListState extends State<_UpdatesPagedList> {
     List<ChapterWithMangaDto> items,
     List<UpdatesGroupedEntry> groups,
     Map<int, int> headIndex,
+    Map<int, int> groupFlatIndex,
     Set<int> headerIndices,
     Map<int, UpdatesDaySection> sections,
   })
@@ -173,6 +171,7 @@ class _UpdatesPagedListState extends State<_UpdatesPagedList> {
         items: _memoItems!,
         groups: _memoGroups!,
         headIndex: _memoHeadIndex!,
+        groupFlatIndex: _memoGroupFlatIndex!,
         headerIndices: _memoHeaderIndices!,
         sections: _memoSections!,
       );
@@ -182,6 +181,9 @@ class _UpdatesPagedListState extends State<_UpdatesPagedList> {
     ];
     final groups = groupUpdatesForDisplay(items);
     final headIndex = headFlatIndexToDisplayIndex(items, groups);
+    final groupFlatIndex = {
+      for (final entry in headIndex.entries) entry.value: entry.key,
+    };
     final headerIndices = dateHeaderIndices(items);
     final sections = {
       for (final section in groupUpdatesByDay(items, groups))
@@ -191,12 +193,14 @@ class _UpdatesPagedListState extends State<_UpdatesPagedList> {
     _memoItems = items;
     _memoGroups = groups;
     _memoHeadIndex = headIndex;
+    _memoGroupFlatIndex = groupFlatIndex;
     _memoHeaderIndices = headerIndices;
     _memoSections = sections;
     return (
       items: items,
       groups: groups,
       headIndex: headIndex,
+      groupFlatIndex: groupFlatIndex,
       headerIndices: headerIndices,
       sections: sections,
     );
@@ -255,30 +259,50 @@ class _UpdatesPagedListState extends State<_UpdatesPagedList> {
 
   void _toggleSelect(ChapterDto val) {
     if ((val.id).isNull) return;
+    final adding = !widget.selectedChapters.value.containsKey(val.id);
     widget.selectedChapters.value = widget.selectedChapters.value.toggleKey(
       val.id,
       val,
     );
+    if (adding) {
+      widget.lastSelectedChapterId?.value = val.id;
+    } else if (widget.selectedChapters.value.isEmpty) {
+      widget.lastSelectedChapterId?.value = null;
+    }
   }
 
   Widget _buildItem(
     BuildContext context,
     PagingState<int, ChapterWithMangaDto> state,
-    int flatIndex,
-  ) {
+    int flatIndex, {
+    // The paged windows add their own heading (with the flush-top treatment),
+    // so they ask for the bare row.
+    bool includeDateHeader = true,
+  }) {
     final grouping = _groupingFor(state.pages);
     final items = grouping.items;
 
-    if (widget.groupingMode != UpdatesGroupingMode.disabled) {
+    final isGrouped = widget.groupingMode != UpdatesGroupingMode.disabled;
+
+    if (isGrouped) {
       // A missing head index is already rendered in its group, so suppress the row.
       final displayIndex = grouping.headIndex[flatIndex];
       if (displayIndex == null) return const SizedBox.shrink();
 
-      return _buildGroupTile(context, grouping.groups[displayIndex], items);
+      final group = grouping.groups[displayIndex];
+      final tile = _buildGroupTile(context, group, items);
+      if (!includeDateHeader) return tile;
+      return _wrapWithDateHeader(
+        context,
+        items,
+        flatIndex,
+        tile,
+        grouping.headerIndices,
+      );
     }
 
     final item = items[flatIndex];
-    return ChapterMangaListTile(
+    final tile = ChapterMangaListTile(
       chapterWithMangaDto: item,
       updatePair: () => _updatePair(item),
       refreshManga: () => _refreshManga(item.mangaId),
@@ -291,6 +315,14 @@ class _UpdatesPagedListState extends State<_UpdatesPagedList> {
       selectionAnchor: widget.selectionAnchor,
       orderedChapters: items,
       desktop: context.usesDesktopShell,
+    );
+    if (!includeDateHeader || context.usesDesktopShell) return tile;
+    return _wrapWithDateHeader(
+      context,
+      items,
+      flatIndex,
+      tile,
+      grouping.headerIndices,
     );
   }
 
@@ -323,26 +355,26 @@ class _UpdatesPagedListState extends State<_UpdatesPagedList> {
     UpdatesGroupedEntry group,
     List<ChapterWithMangaDto> items,
   ) => UpdatesGridCard(
-    group: group,
-    refreshManga: () => _refreshManga(group.head.mangaId),
-    refreshRowActions: (mangaIds) => _refreshMangas(mangaIds, freshWins: true),
-    isSelectedFor: (chapter) =>
-        widget.selectedChapters.value.containsKey(chapter.id),
-    canTapSelect: widget.selectedChapters.value.isNotEmpty,
-    toggleSelect: (val) => _toggleSelect(val),
-    selectedChapters: widget.selectedChapters,
-    selectionAnchor: widget.selectionAnchor,
-    orderedChapters: items,
-  );
+      group: group,
+      refreshManga: () => _refreshManga(group.head.mangaId),
+      refreshRowActions: (mangaIds) =>
+          _refreshMangas(mangaIds, freshWins: true),
+      isSelectedFor: (chapter) =>
+          widget.selectedChapters.value.containsKey(chapter.id),
+      canTapSelect: widget.selectedChapters.value.isNotEmpty,
+      toggleSelect: (val) => _toggleSelect(val),
+      selectedChapters: widget.selectedChapters,
+      selectionAnchor: widget.selectionAnchor,
+      orderedChapters: items,
+    );
 
   Widget _wrapWithDateHeader(
     BuildContext context,
     List<ChapterWithMangaDto> items,
     int flatIndex,
     Widget tile,
-    Set<int> headerIndices, {
-    bool first = false,
-  }) {
+    Set<int> headerIndices,
+  ) {
     if (!headerIndices.contains(flatIndex)) return tile;
     final currentDate = int.tryParse(items[flatIndex].fetchedAt);
     return Column(
@@ -351,314 +383,460 @@ class _UpdatesPagedListState extends State<_UpdatesPagedList> {
         _dateHeading(
           context,
           currentDate.toDaysAgoFromSeconds(context),
-          first: first,
         ),
         tile,
       ],
     );
   }
 
-  /// One block per day section: blocks split exactly where a display entry's
-  /// date heading renders — the same points `groupUpdatesByDay` starts a new
-  /// section — so grouped entries never split across pages and each heading
-  /// (including the running heading of a mid-day page) is charged against the
-  /// page height budget as [kUpdatesDateHeadingExtent].
-  static List<EntryBlock> _dayBlocks({
-    required List<ChapterWithMangaDto> items,
-    required Set<int> headerIndices,
-    required List<int> flatIndices,
-  }) {
-    bool hasHeading(int flat) =>
-        headerIndices.contains(flat) &&
-        int.tryParse(items[flat].fetchedAt) != null;
-    if (flatIndices.isEmpty) return const [];
-    final blocks = <EntryBlock>[];
-    var start = 0;
-    var header = hasHeading(flatIndices[0]) ? kUpdatesDateHeadingExtent : 0.0;
-    for (var i = 1; i < flatIndices.length; i++) {
-      if (!hasHeading(flatIndices[i])) continue;
-      blocks.add((start: start, count: i - start, headerExtent: header));
-      start = i;
-      header = kUpdatesDateHeadingExtent;
-    }
-    blocks.add((
-      start: start,
-      count: flatIndices.length - start,
-      headerExtent: header,
-    ));
-    return blocks;
-  }
+  Widget _buildEinkView(
+    BuildContext context,
+    PagingState<int, ChapterWithMangaDto> state,
+    VoidCallback fetchNextPage,
+  ) {
+    final grouping = _groupingFor(state.pages);
+    final items = grouping.items;
+    final desktop = context.usesDesktopShell;
+    final selecting = widget.selectedChapters.value.isNotEmpty;
+    final pinId = selecting ? widget.lastSelectedChapterId?.value : null;
+    final headerHeight = desktop ? 48.0 : 56.0;
+    final textScale = MediaQuery.textScalerOf(context).scale(14) / 14;
+    final rowExtent = 96.0 * math.max(1.0, textScale);
+    bool groupContains(UpdatesGroupedEntry group, int id) =>
+        group.head.id == id || group.tail.any((c) => c.id == id);
 
-  /// The block strictly containing [index], or null when [index] sits on a
-  /// block boundary. Blocks are contiguous and ascending.
-  static EntryBlock? _blockContaining(List<EntryBlock> blocks, int index) {
-    for (final block in blocks) {
-      if (block.start >= index) return null;
-      if (index < block.start + block.count) return block;
+    if (desktop && widget.displayMode == UpdatesDisplayMode.grid) {
+      final gridDelegate = mangaCoverUniformGridDelegate(
+        widget.gridWidth,
+        widget.fixedColumns,
+        titleBelow: true,
+        extraTitleExtent: _kUpdatesCardSubtitleExtent,
+      );
+      final gridEntries = <(int?, String?, UpdatesGroupedEntry)>[
+        for (final section in grouping.sections.values)
+          for (var i = 0; i < section.groups.length; i++)
+            (
+              section.dayKey,
+              i == 0 &&
+                      int.tryParse(
+                            grouping.items[section.headerFlatIndex].fetchedAt,
+                          ) !=
+                          null
+                  ? int.tryParse(
+                      grouping.items[section.headerFlatIndex].fetchedAt,
+                    ).toDaysAgoFromSeconds(context)
+                  : null,
+              section.groups[i],
+            ),
+      ];
+      final rawPin = pinId == null
+          ? -1
+          : gridEntries.indexWhere((e) => groupContains(e.$3, pinId));
+      return EinkPagedList<(int?, String?, UpdatesGroupedEntry)>(
+        items: gridEntries,
+        hasMore: state.hasNextPage,
+        isLoadingMore: state.isLoading,
+        loadMoreError: state.error,
+        onLoadMore: fetchNextPage,
+        resetKey: widget.einkResetKey,
+        topBanner: widget.einkTopBanner,
+        bottomBar: widget.einkBottomBar,
+        pinItemIndex: rawPin >= 0 ? rawPin : null,
+        pageBreaksFor: (c, list) {
+          final layout = einkGridLayout(gridDelegate, c);
+          final cols = layout?.crossAxisCount ?? 1;
+          final tileH = layout?.childMainAxisExtent ?? 200.0;
+          final gap = layout == null
+              ? 0.0
+              : math.max(0.0, layout.mainAxisStride - layout.childMainAxisExtent);
+          return einkSectionedPageBreaks<(int?, String?, UpdatesGroupedEntry)>(
+            items: list,
+            maxHeight: c.maxHeight,
+            crossAxisCount: cols,
+            rowHeight: tileH,
+            rowGap: gap,
+            sectionKey: (e) => e.$1,
+            headerHeightOf: (_, e, startsRun) =>
+                startsRun && e.$2 != null ? headerHeight : 0.0,
+          );
+        },
+        pageBuilder: (context, pageEntries, startIndex) {
+          final runs = <({String? label, List<UpdatesGroupedEntry> groups})>[];
+          for (final entry in pageEntries) {
+            if (runs.isEmpty || entry.$2 != null) {
+              runs.add((label: entry.$2, groups: [entry.$3]));
+            } else {
+              runs.last.groups.add(entry.$3);
+            }
+          }
+          return ListView(
+            padding: EdgeInsets.zero,
+            children: [
+              for (var r = 0; r < runs.length; r++) ...[
+                if (runs[r].label != null)
+                  _dateHeading(
+                    context,
+                    runs[r].label!,
+                    first:
+                        startIndex == 0 && r == 0 && !widget.lastUpdatedAboveList,
+                  ),
+                DesktopBoxBleed.coverGrid(
+                  child: GridView.builder(
+                    padding: EdgeInsets.zero,
+                    primary: false,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    gridDelegate: gridDelegate,
+                    itemCount: runs[r].groups.length,
+                    itemBuilder: (context, index) => _buildGridCard(
+                      context,
+                      runs[r].groups[index],
+                      grouping.items,
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          );
+        },
+      );
     }
-    return null;
+
+    final isGrouped = widget.groupingMode != UpdatesGroupingMode.disabled;
+    if (isGrouped) {
+      final groups = grouping.groups;
+      final tailRowExtent = 60.0 * math.max(1.0, textScale);
+      final rawPin = pinId == null
+          ? -1
+          : groups.indexWhere((g) => groupContains(g, pinId));
+      return EinkPagedList<UpdatesGroupedEntry>(
+        items: groups,
+        hasMore: state.hasNextPage,
+        isLoadingMore: state.isLoading,
+        loadMoreError: state.error,
+        onLoadMore: fetchNextPage,
+        resetKey: widget.einkResetKey,
+        topBanner: widget.einkTopBanner,
+        bottomBar: widget.einkBottomBar,
+        pinItemIndex: rawPin >= 0 ? rawPin : null,
+        pageBreaksFor: (c, list) => einkSectionedPageBreaks<UpdatesGroupedEntry>(
+          items: list,
+          maxHeight: c.maxHeight,
+          crossAxisCount: 1,
+          rowHeight: rowExtent,
+          sectionKey: (g) => g.head.id,
+          headerHeightOf: (i, _, _) {
+            final flat = grouping.groupFlatIndex[i];
+            return flat != null && grouping.headerIndices.contains(flat)
+                ? headerHeight
+                : 0.0;
+          },
+          rowHeightOf: widget.groupingMode == UpdatesGroupingMode.expanded
+              ? (g) => rowExtent + g.tail.length * tailRowExtent
+              : null,
+        ),
+        pageBuilder: (context, pageGroups, startIndex) => ListView.builder(
+          padding: EdgeInsets.zero,
+          itemCount: pageGroups.length,
+          itemBuilder: (context, index) {
+            final groupIndex = startIndex + index;
+            final group = pageGroups[index];
+            final tile = _buildGroupTile(context, group, grouping.items);
+            final flatIndex = grouping.groupFlatIndex[groupIndex];
+            if (flatIndex == null ||
+                !grouping.headerIndices.contains(flatIndex)) {
+              return tile;
+            }
+            final label = int.tryParse(grouping.items[flatIndex].fetchedAt)
+                .toDaysAgoFromSeconds(context);
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                _dateHeading(
+                  context,
+                  label,
+                  first: flatIndex == 0 && !widget.lastUpdatedAboveList,
+                ),
+                tile,
+              ],
+            );
+          },
+        ),
+      );
+    }
+
+    final rawPin = pinId == null ? -1 : items.indexWhere((c) => c.id == pinId);
+    return EinkPagedList<ChapterWithMangaDto>(
+      items: items,
+      hasMore: state.hasNextPage,
+      isLoadingMore: state.isLoading,
+      loadMoreError: state.error,
+      onLoadMore: fetchNextPage,
+      resetKey: widget.einkResetKey,
+      topBanner: widget.einkTopBanner,
+      bottomBar: widget.einkBottomBar,
+      pinItemIndex: rawPin >= 0 ? rawPin : null,
+      pageBreaksFor: (c, list) => einkSectionedPageBreaks<ChapterWithMangaDto>(
+        items: list,
+        maxHeight: c.maxHeight,
+        crossAxisCount: 1,
+        rowHeight: rowExtent,
+        sectionKey: (c) => c.id,
+        headerHeightOf: (i, _, _) =>
+            grouping.headerIndices.contains(i) ? headerHeight : 0.0,
+      ),
+      pageBuilder: (context, pageItems, startIndex) => ListView.builder(
+        padding: EdgeInsets.zero,
+        itemCount: pageItems.length,
+        itemBuilder: (context, index) {
+          final flatIndex = startIndex + index;
+          final tile = _buildItem(context, state, flatIndex);
+          if (!desktop || !grouping.headerIndices.contains(flatIndex)) {
+            return tile;
+          }
+          final label = int.tryParse(items[flatIndex].fetchedAt)
+              .toDaysAgoFromSeconds(context);
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              _dateHeading(
+                context,
+                label,
+                first: flatIndex == 0 && !widget.lastUpdatedAboveList,
+              ),
+              tile,
+            ],
+          );
+        },
+      ),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
+    // Tsumiru's viewport pages: one day-grouped window per screen with a
+    // pager bar, chosen before the merged upstream layouts.
+    if (widget.pagingStyle == EntryPagingStyle.tsumiruPages) {
+      return UpdatesPagedView(
+        controller: widget.controller,
+        groupingMode: widget.groupingMode,
+        displayMode: widget.displayMode,
+        gridWidth: widget.gridWidth,
+        fixedColumns: widget.fixedColumns,
+        lastUpdatedAboveList: widget.lastUpdatedAboveList,
+        groupingFor: _groupingFor,
+        buildItem: (context, state, flatIndex) =>
+            _buildItem(context, state, flatIndex, includeDateHeader: false),
+        buildGridCard: _buildGridCard,
+        dateHeading: _dateHeading,
+        resetList: widget.resetList,
+        topBanner: widget.einkTopBanner,
+        bottomBar: widget.einkBottomBar,
+      );
+    }
+    if (widget.einkMode) {
+      return EinkPagingShell<ChapterWithMangaDto>(
+        controller: widget.controller,
+        extractItems: (state) => _groupingFor(state.pages).items,
+        emptyTitle: context.l10n.noUpdatesFound,
+        onRefresh: widget.resetList,
+        builder: (context, state, _, fetchNextPage) =>
+            _buildEinkView(context, state, fetchNextPage),
+      );
+    }
     return PagingListener(
       controller: widget.controller,
       builder: (context, state, fetchNextPage) {
-        final grouping = _groupingFor(state.pages);
-        final items = grouping.items;
-        final error = state.error;
-        if (items.isEmpty) {
-          if (error != null) {
-            return Emoticons(
-              title: error.toString(),
-              button: TextButton(
-                onPressed: widget.resetList,
-                child: Text(context.l10n.retry),
+        final delegate = PagedChildBuilderDelegate<ChapterWithMangaDto>(
+          firstPageProgressIndicatorBuilder: (context) =>
+              const CenterTsumiruShimmerIndicator(),
+          newPageProgressIndicatorBuilder: (context) => Row(
+            children: [
+              if (isOnDesktopPage(context))
+                const SizedBox(width: kListTilePadding),
+              SizedBox(
+                height: 80,
+                width: 80,
+                child: ClipRRect(
+                  borderRadius: KBorderRadius.r8.radius,
+                  child: const TsumiruShimmerIndicator(),
+                ),
               ),
-            );
-          }
-          // Nothing fetched yet (first page still loading or just reset).
-          if (state.pages == null) {
-            return const CenterTsumiruShimmerIndicator();
-          }
-          return Emoticons(
+            ],
+          ),
+          newPageErrorIndicatorBuilder: (context) => InlineRetryRow(
+            message: state.error.toString(),
+            onRetry: fetchNextPage,
+          ),
+          firstPageErrorIndicatorBuilder: (context) => Emoticons(
+            title: state.error.toString(),
+            button: TextButton(
+              onPressed: widget.resetList,
+              child: Text(context.l10n.retry),
+            ),
+          ),
+          noItemsFoundIndicatorBuilder: (context) => Emoticons(
             title: context.l10n.noUpdatesFound,
             button: TextButton(
               onPressed: widget.resetList,
               child: Text(context.l10n.refresh),
             ),
-          );
-        }
-
-        // The compact shell has no display-mode control and always rendered
-        // the chapter list; only the desktop shell honours the setting.
-        final displayMode =
-            context.usesDesktopShell
-                ? widget.displayMode
-                : UpdatesDisplayMode.list;
-        // Grid renders one card per (manga, day) group; the list renders
-        // groups unless grouping is disabled.
-        final grouped =
-            displayMode == UpdatesDisplayMode.grid ||
-            widget.groupingMode != UpdatesGroupingMode.disabled;
-        final flatIndices = grouped
-            ? <int>[...grouping.headIndex.keys]
-            : <int>[for (var i = 0; i < items.length; i++) i];
-        // One block per day section: blocks split exactly where
-        // groupUpdatesByDay starts a new section — at the display entry whose
-        // date heading renders — so grouped entries never split across pages
-        // and every heading is charged against the page height budget.
-        final blocks = _dayBlocks(
-          items: items,
-          headerIndices: grouping.headerIndices,
-          flatIndices: flatIndices,
+          ),
+          itemBuilder: (context, _, index) => _buildItem(context, state, index),
         );
-
-        Widget buildPage(
-          BuildContext context,
-          int start,
-          int end,
-          int columns,
-        ) {
-          final builders = <WidgetBuilder>[];
-
-          bool hasHeading(int flat) =>
-              grouping.headerIndices.contains(flat) &&
-              int.tryParse(items[flat].fetchedAt) != null;
-          String labelFor(int flat) =>
-              int.tryParse(items[flat].fetchedAt).toDaysAgoFromSeconds(context);
-
-          // The heading at the very top of the page sits flush under the
-          // desktop page line (or the fixed last-updated line above the
-          // list); later headings keep their regular top padding.
-          bool topHeading() => builders.isEmpty && !widget.lastUpdatedAboveList;
-
-          // A page starting mid-day repeats that day's heading at the top.
-          final midDay = _blockContaining(blocks, start);
-          if (midDay != null &&
-              start > midDay.start &&
-              midDay.headerExtent > 0) {
-            final first = topHeading();
-            final headerFlat = flatIndices[midDay.start];
-            builders.add(
-              (context) =>
-                  _dateHeading(context, labelFor(headerFlat), first: first),
-            );
-          }
-
-          if (displayMode == UpdatesDisplayMode.grid) {
-            // The desktop listing's grid composition, scoped to the window:
-            // day headings as full-width rows, cover cards packed into rows
-            // that restart after every heading.
-            final gridDelegate = mangaCoverUniformGridDelegate(
-              widget.gridWidth,
-              widget.fixedColumns,
-              titleBelow: true,
-              extraTitleExtent: _kUpdatesCardSubtitleExtent,
-            );
-            final bleed = isOnDesktopPage(context)
-                ? kMangaCoverCardInset / 2
-                : 0.0;
-            var row = <int>[];
-            // Rows directly under a heading (or the page top) skip the
-            // inter-row top padding, like a section's first row did.
-            var firstRow = true;
-            void flushRow({required bool endOfSection}) {
-              if (row.isEmpty) return;
-              final rowStart = row.first;
-              final count = row.length;
-              builders.add(
-                (context) => DesktopBoxBleed.coverGrid(
-                  child: Padding(
-                    padding: EdgeInsets.only(
-                      top: firstRow ? 0 : bleed,
-                      bottom: endOfSection ? 0 : 2.0,
-                    ),
-                    child: GridView.builder(
-                      padding: EdgeInsets.zero,
-                      primary: false,
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      gridDelegate: gridDelegate,
-                      itemCount: count,
-                      itemBuilder: (context, index) => _buildGridCard(
-                        context,
-                        grouping.groups[grouping
-                            .headIndex[flatIndices[rowStart + index]]!],
-                        items,
-                      ),
-                    ),
-                  ),
-                ),
-              );
-              row = <int>[];
-              firstRow = false;
-            }
-
-            for (var i = start; i < end; i++) {
-              final flat = flatIndices[i];
-              if (hasHeading(flat)) {
-                flushRow(endOfSection: true);
-                final first = topHeading();
-                builders.add(
-                  (context) =>
-                      _dateHeading(context, labelFor(flat), first: first),
-                );
-                firstRow = true;
-              }
-              row.add(i);
-              if (row.length >= columns) flushRow(endOfSection: false);
-            }
-            flushRow(endOfSection: true);
-          } else {
-            for (var i = start; i < end; i++) {
-              final flat = flatIndices[i];
-              final first = topHeading();
-              builders.add(
-                (context) => _wrapWithDateHeader(
-                  context,
-                  items,
-                  flat,
-                  _buildItem(context, state, flat),
-                  grouping.headerIndices,
-                  first: first,
-                ),
-              );
-            }
-          }
-
-          final page = CustomScrollView(
-            slivers: [
-              SliverList.builder(
-                itemCount: builders.length,
-                itemBuilder: (context, index) => builders[index](context),
-              ),
-            ],
-          );
-          // Fetch errors and fill-in progress sit at the bottom of the page
-          // area, directly above the pager bar.
-          final pageError = state.error;
-          final filling = state.isLoading;
-          if (pageError == null && !filling) return page;
-          return Stack(
-            fit: StackFit.expand,
-            children: [
-              page,
-              if (pageError != null)
-                Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: InlineRetryRow(
-                    message: pageError.toString(),
-                    onRetry: fetchNextPage,
-                  ),
-                ),
-              if (filling)
-                const Positioned(
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  child: Center(child: MiniCircularProgressIndicator()),
-                ),
-            ],
+        if (!context.usesDesktopShell) {
+          return PagedSliverList(
+            state: state,
+            fetchNextPage: fetchNextPage,
+            builderDelegate: delegate,
           );
         }
-
-        return LayoutBuilder(
-          builder: (context, constraints) {
-            final int columns;
-            final double rowExtent;
-            final double rowSpacing;
-            if (displayMode == UpdatesDisplayMode.grid) {
-              // Mirror the width mangaCoverUniformGridDelegate lays out at:
-              // the page scroll view reserves the desktop scrollbar gutter,
-              // and each grid row bleeds kMangaCoverCardInset/2 past it on
-              // desktop pages. titleExtent matches titleBelow plus the card
-              // subtitle extent.
-              final bleed = isOnDesktopPage(context)
-                  ? kMangaCoverCardInset / 2
-                  : 0.0;
-              final gutter = desktopScrollReservesGutter(context)
-                  ? kDesktopScrollbarGutter
-                  : 0.0;
-              final layout = coverGridPageLayout(
-                width: constraints.maxWidth - gutter + bleed * 2,
-                coverMinWidth: widget.gridWidth,
-                fixedColumns: widget.fixedColumns,
-                titleExtent: kGridTitleExtent + _kUpdatesCardSubtitleExtent,
+        Widget desktopListing(
+          BuildContext context,
+          IndexedWidgetBuilder _,
+          int itemCount,
+          WidgetBuilder? indicatorBuilder,
+        ) {
+          final grouping = _groupingFor(state.pages);
+          final footer = SliverLayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.remainingCacheExtent > 0 &&
+                  state.hasNextPage &&
+                  !state.isLoading &&
+                  state.error == null) {
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted && widget.controller.value == state) {
+                    fetchNextPage();
+                  }
+                });
+              }
+              return SliverToBoxAdapter(
+                child: indicatorBuilder?.call(context),
               );
-              columns = layout.columns;
-              rowExtent = layout.rowExtent;
-              rowSpacing = 2.0;
-            } else {
-              columns = 1;
-              rowExtent = switch (widget.groupingMode) {
-                UpdatesGroupingMode.disabled => _kUpdatesListTileExtent,
-                UpdatesGroupingMode.collapsed => _kUpdatesGroupedTileExtent,
-                UpdatesGroupingMode.expanded =>
-                  _kUpdatesExpandedGroupedTileExtent,
-              };
-              rowSpacing = 0;
-            }
-            return PaginatedEntries(
-              pageKey: 'updates',
-              blocks: blocks,
-              columns: columns,
-              rowExtent: rowExtent,
-              rowSpacing: rowSpacing,
-              runningHeaderExtent: kUpdatesDateHeadingExtent,
-              hasNextPage: state.hasNextPage,
-              onLoadMore: fetchNextPage,
-              pageBuilder: (context, start, end) =>
-                  buildPage(context, start, end, columns),
-            );
-          },
+            },
+          );
+          return SliverLayoutBuilder(
+            builder: (context, constraints) {
+              final builders = <WidgetBuilder>[];
+              void addHeading(int flatIndex) {
+                final first = flatIndex == 0 && !widget.lastUpdatedAboveList;
+                final label = int.tryParse(grouping.items[flatIndex].fetchedAt)
+                    .toDaysAgoFromSeconds(context);
+                builders.add(
+                  (context) => _dateHeading(context, label, first: first),
+                );
+              }
+
+              if (widget.displayMode == UpdatesDisplayMode.grid) {
+                final gridDelegate = mangaCoverUniformGridDelegate(
+                  widget.gridWidth,
+                  widget.fixedColumns,
+                  titleBelow: true,
+                  extraTitleExtent: _kUpdatesCardSubtitleExtent,
+                );
+                final bleed = isOnDesktopPage(context)
+                    ? kMangaCoverCardInset / 2
+                    : 0.0;
+                final layout = gridDelegate.getLayout(
+                  constraints.copyWith(
+                    crossAxisExtent: constraints.crossAxisExtent + bleed * 2,
+                  ),
+                ) as SliverGridRegularTileLayout;
+                for (final section in grouping.sections.values) {
+                  if (int.tryParse(
+                        grouping.items[section.headerFlatIndex].fetchedAt,
+                      ) !=
+                      null) {
+                    addHeading(section.headerFlatIndex);
+                  }
+                  for (
+                    var start = 0;
+                    start < section.groups.length;
+                    start += layout.crossAxisCount
+                  ) {
+                    final rowStart = start;
+                    final count = (section.groups.length - start).clamp(
+                      0,
+                      layout.crossAxisCount,
+                    );
+                    final first = start == 0;
+                    final gap = start + count < section.groups.length
+                        ? layout.mainAxisStride - layout.childMainAxisExtent
+                        : 0.0;
+                    builders.add(
+                      (context) => DesktopBoxBleed.coverGrid(
+                        child: Padding(
+                          padding: EdgeInsets.only(
+                            top: first ? 0 : bleed,
+                            bottom: gap,
+                          ),
+                          child: GridView.builder(
+                            padding: EdgeInsets.zero,
+                            primary: false,
+                            shrinkWrap: true,
+                            physics: const NeverScrollableScrollPhysics(),
+                            gridDelegate: gridDelegate,
+                            itemCount: count,
+                            itemBuilder: (context, index) => _buildGridCard(
+                              context,
+                              section.groups[rowStart + index],
+                              grouping.items,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+                }
+              } else {
+                final grouped =
+                    widget.groupingMode != UpdatesGroupingMode.disabled;
+                final indices = grouped
+                    ? grouping.headIndex.keys
+                    : Iterable<int>.generate(itemCount);
+                for (final flatIndex in indices) {
+                  if (grouping.headerIndices.contains(flatIndex)) {
+                    addHeading(flatIndex);
+                  }
+                  if (grouped) {
+                    final group = grouping.groups[grouping.headIndex[flatIndex]!];
+                    builders.add(
+                      (context) =>
+                          _buildGroupTile(context, group, grouping.items),
+                    );
+                  } else {
+                    builders.add(
+                      (context) => _buildItem(context, state, flatIndex),
+                    );
+                  }
+                }
+              }
+              return SliverMainAxisGroup(
+                slivers: [
+                  SliverList.builder(
+                    itemCount: builders.length,
+                    itemBuilder: (context, index) => builders[index](context),
+                  ),
+                  footer,
+                ],
+              );
+            },
+          );
+        }
+        return PagedLayoutBuilder<int, ChapterWithMangaDto>(
+          state: state,
+          fetchNextPage: fetchNextPage,
+          builderDelegate: delegate,
+          layoutProtocol: PagedLayoutProtocol.sliver,
+          completedListingBuilder: desktopListing,
+          loadingListingBuilder: desktopListing,
+          errorListingBuilder: desktopListing,
         );
       },
     );
   }
 }
+
 
 /// Hold the autoDispose provider during refresh so an unobserved request cannot tear down mid-fetch.
 Future<ChapterDto?> refetchChapter(WidgetRef ref, int chapterId) async {
@@ -685,32 +863,69 @@ extractNewUpdatesFromPage(
 }
 
 class UpdatesScreen extends HookConsumerWidget {
-  const UpdatesScreen({super.key});
+  const UpdatesScreen({super.key, this.markSeenOnLifecycle = false});
+
+  final bool markSeenOnLifecycle;
 
   // Drop replies after a refresh/filter reset so results from different lists cannot interleave.
   Future<ServerPage<ChapterWithMangaDto>> _fetchPage(
     UpdatesRepository repository,
     int pageKey,
-    UpdatesFilter filter,
+    BuildContext context,
+    WidgetRef ref,
+    ObjectRef<int> nextOffset,
+    ObjectRef<int> generation,
+    Set<int> existingIds,
   ) async {
-    final page = await repository.getRecentChaptersPage(
-      pageNo: pageKey,
-      filter: filter,
-    );
-    if (page == null) {
+    if (!context.mounted) {
       return (items: <ChapterWithMangaDto>[], hasNextPage: false);
     }
-    return (items: page.nodes, hasNextPage: page.hasNextPage);
+    final gen = generation.value;
+    final initial = ref.read(updatesFilterProvider);
+    // Category ids resolve against the library list; wait so the first request is not unresolved.
+    if (initial.categoriesInclude.values.isNotEmpty ||
+        initial.categoriesExclude.values.isNotEmpty) {
+      await ref.read(libraryMangaListProvider.future);
+    }
+    if (!context.mounted || generation.value != gen) {
+      return (items: <ChapterWithMangaDto>[], hasNextPage: false);
+    }
+    var offset = pageKey == 0 ? 0 : nextOffset.value;
+    while (true) {
+      final page = await repository.getVisibleUpdatesPage(
+        offset: offset,
+        filter: ref.read(updatesFilterProvider),
+      );
+      if (!context.mounted || generation.value != gen || page == null) {
+        return (items: <ChapterWithMangaDto>[], hasNextPage: false);
+      }
+      nextOffset.value = page.nextOffset;
+      final items = existingIds.isEmpty
+          ? page.nodes
+          : page.nodes.where((item) => !existingIds.contains(item.id)).toList();
+      if (items.isNotEmpty || !page.hasNextPage || page.nextOffset <= offset) {
+        return (
+          items: items,
+          hasNextPage: page.hasNextPage && page.nextOffset > offset,
+        );
+      }
+      offset = page.nextOffset;
+    }
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // Use the screen context after awaits; row contexts can be recycled during scroll.
     final screenContext = context;
-    final updatesRepository = ref.watch(updatesRepositoryProvider);
+    ref.watch(updatesRepositoryProvider);
     final lastUpdated = ref.watch(libraryLastUpdatedProvider).value;
     final selectedChapters = useState<Map<int, ChapterDto>>({});
     final selectionAnchor = useState<int?>(null);
+    final lastSelectedChapterId = useState<int?>(null);
+    final refreshEpoch = useState(0);
+    final einkMode = ref.watch(eInkModeProvider).ifNull();
+    final paging =
+        ref.watch(entryPagingStyleProvider) ?? EntryPagingStyle.tsumiruPages;
     final filter = ref.watch(updatesFilterProvider);
     final hasActiveFilters = ref.watch(updatesHasActiveFiltersProvider);
     final groupingMode =
@@ -718,8 +933,7 @@ class UpdatesScreen extends HookConsumerWidget {
     final displayMode =
         ref.watch(updatesDisplayModeProvider) ?? UpdatesDisplayMode.grid;
     final gridWidth =
-        ref.watch(gridMinWidthProvider) ??
-        DBKeys.gridMangaCoverMinWidth.initial as double;
+        ref.watch(gridMinWidthProvider) ?? defaultGridCoverMinWidth(context);
     final isLandscape =
         MediaQuery.orientationOf(context) == Orientation.landscape;
     final fixedColumns =
@@ -733,23 +947,40 @@ class UpdatesScreen extends HookConsumerWidget {
     // The fetcher is captured once; read current filters through a holder to avoid stale closures.
     final latestFilter = useRef(filter);
     latestFilter.value = filter;
+    // List resets invalidate replies from earlier generations.
+    final generation = useRef(0);
+    final nextOffset = useRef(0);
+    final existingIdsRef = useRef<Set<int> Function()>(() => const {});
     final controller = useServerPagingController<ChapterWithMangaDto>(
       firstPageKey: 0,
       // Read the repository per request because endpoint switches dispose the captured client.
       fetchPage: (pageKey) => _fetchPage(
         ref.read(updatesRepositoryProvider),
         pageKey,
-        latestFilter.value,
+        screenContext,
+        ref,
+        nextOffset,
+        generation,
+        pageKey == 0 ? const {} : existingIdsRef.value(),
       ),
     );
-    // List resets invalidate replies from earlier generations.
-    final generation = useRef(0);
+    existingIdsRef.value = () => {
+      for (final item in controller.items ?? <ChapterWithMangaDto>[]) item.id,
+    };
     final resetList = useCallback(() {
       generation.value++;
+      nextOffset.value = 0;
+      refreshEpoch.value++;
       selectedChapters.value = ({});
       selectionAnchor.value = null;
-      // Filter changes, refreshes and resyncs restart the display at page 1.
-      ref.read(entryPageIndexProvider.notifier).setPage('updates', 1);
+      lastSelectedChapterId.value = null;
+      // Filter changes, refreshes and resyncs restart the fork's display at
+      // page 1; the merged layouts reset through their own reset key.
+      final style =
+          ref.read(entryPagingStyleProvider) ?? EntryPagingStyle.tsumiruPages;
+      if (style == EntryPagingStyle.tsumiruPages) {
+        ref.read(entryPageIndexProvider.notifier).setPage('updates', 1);
+      }
       controller.refresh();
     }, []);
     // Custom covers arrive through meta the cached rows were fetched without.
@@ -770,23 +1001,35 @@ class UpdatesScreen extends HookConsumerWidget {
       final existingIds = {
         for (final item in controller.items ?? <ChapterWithMangaDto>[]) item.id,
       };
+      if (existingIds.isEmpty) {
+        if (controller.isLoading ||
+            (controller.pages == null && controller.error == null)) {
+          return;
+        }
+        resetList();
+        return;
+      }
       final newItems = <ChapterWithMangaDto>[];
       // Cap at three pages; larger backlogs reset instead of prepending many stale entries.
       const maxPages = 3;
+      var offset = 0;
       for (var pageNo = 0; pageNo < maxPages; pageNo++) {
         final snapshot = await AsyncValue.guard(
-          () => updatesRepository.getRecentChaptersPage(
-            pageNo: pageNo,
-            filter: latestFilter.value,
-          ),
+          () => ref
+              .read(updatesRepositoryProvider)
+              .getVisibleUpdatesPage(
+                offset: offset,
+                filter: latestFilter.value,
+              ),
         );
-        if (generation.value != gen) return;
+        if (generation.value != gen || !screenContext.mounted) return;
         final page = snapshot.asData?.value;
         if (page == null) return;
         final result = extractNewUpdatesFromPage(page.nodes, existingIds);
         newItems.addAll(result.items);
         if (result.boundaryFound) break;
         if (!page.hasNextPage) break;
+        offset = page.nextOffset;
         if (pageNo == maxPages - 1) {
           resetList();
           return;
@@ -796,6 +1039,7 @@ class UpdatesScreen extends HookConsumerWidget {
       // Prepend within the first page to preserve page keys and the next fetch key.
       final pages = controller.pages;
       if (pages == null || pages.isEmpty) return;
+      nextOffset.value += newItems.length;
       controller.value = controller.value.copyWith(
         pages: [
           [...newItems, ...pages.first],
@@ -812,6 +1056,63 @@ class UpdatesScreen extends HookConsumerWidget {
       }
       lastRunningUpdates.value = running;
     });
+    // Refresh an already-mounted Updates tab on entry so clearing the badge never hides new rows.
+    ref.listen(updatesTabSelectedProvider, (previous, next) {
+      if (previous == false && next) {
+        if (!ref.read(viewOfflineNowProvider) &&
+            !ref.read(serverUnreachableProvider) &&
+            !ref.read(needsReauthProvider)) {
+          liveUpdate();
+        }
+      }
+    });
+    final backgroundedAt = useRef<DateTime?>(null);
+    useOnAppLifecycleStateChange((_, current) {
+      if (current == AppLifecycleState.paused ||
+          current == AppLifecycleState.hidden) {
+        backgroundedAt.value ??= DateTime.now();
+        return;
+      }
+      if (current != AppLifecycleState.resumed) return;
+      final since = backgroundedAt.value;
+      backgroundedAt.value = null;
+      if ((markSeenOnLifecycle || ref.read(updatesTabSelectedProvider)) &&
+          shouldRefreshLibraryOnResume(
+            backgroundedAt: since,
+            now: DateTime.now(),
+            offline:
+                ref.read(viewOfflineNowProvider) ||
+                ref.read(serverUnreachableProvider),
+            needsReauth: ref.read(needsReauthProvider),
+          )) {
+        liveUpdate();
+      }
+    });
+    useEffect(() {
+      if (!markSeenOnLifecycle) return null;
+      final container = ProviderScope.containerOf(screenContext, listen: false);
+      Future.microtask(() {
+        if (screenContext.mounted) {
+          container.read(updatesTabSelectedProvider.notifier).set(true);
+        }
+      });
+      return () {
+        Future.microtask(() async {
+          try {
+            if (!container.read(viewOfflineNowProvider) &&
+                !container.read(serverUnreachableProvider) &&
+                !container.read(needsReauthProvider) &&
+                !(container.read(updateRunningSocketProvider).value ?? false)) {
+              await container
+                  .read(newChapterBadgeRepositoryProvider)
+                  .markSeen()
+                  .catchError((_) {});
+            }
+            container.read(updatesTabSelectedProvider.notifier).set(false);
+          } catch (_) {}
+        });
+      };
+    }, [markSeenOnLifecycle]);
     // Skip the mount run to avoid fetching page zero twice; later server-side filter changes reset all pages.
     final isFilterMount = useRef(true);
     useEffect(() {
@@ -823,6 +1124,10 @@ class UpdatesScreen extends HookConsumerWidget {
       return null;
     }, [filter]);
     final selecting = selectedChapters.value.isNotEmpty;
+    useEffect(() {
+      if (!selecting) lastSelectedChapterId.value = null;
+      return null;
+    }, [selecting]);
     final desktop = context.usesDesktopShell;
     final topBar = showsMergedTopBar(context);
     final pageScope = useMemoized(FocusScopeNode.new);
@@ -837,6 +1142,7 @@ class UpdatesScreen extends HookConsumerWidget {
     void clearSelection() {
       selectedChapters.value = ({});
       selectionAnchor.value = null;
+      lastSelectedChapterId.value = null;
     }
 
     final closeSelection = IconButton(
@@ -993,6 +1299,15 @@ class UpdatesScreen extends HookConsumerWidget {
       else
         buildFilterBox(false),
       buildDisplayBox(compact),
+      if (einkMode)
+        IconTheme.merge(
+          data: const IconThemeData(size: 20),
+          child: IconButton(
+            tooltip: context.l10n.refresh,
+            icon: const Icon(FluentIcons.arrow_clockwise_24_regular),
+            onPressed: resetList,
+          ),
+        ),
       IconTheme.merge(
         data: const IconThemeData(size: 20),
         child: SyncYomiSyncButton(onSynced: resetList),
@@ -1006,6 +1321,12 @@ class UpdatesScreen extends HookConsumerWidget {
       if (phone && !persistentBox)
         const PhoneSearchEntry(origin: PhoneSearchOrigin.plain),
       if (desktop) ...desktopActions(false) else ...[
+        if (einkMode)
+          IconButton(
+            tooltip: context.l10n.refresh,
+            icon: const Icon(FluentIcons.arrow_clockwise_24_regular),
+            onPressed: resetList,
+          ),
         SyncYomiSyncButton(onSynced: resetList),
         IconButton(
           icon: const Icon(FluentIcons.filter_24_regular),
@@ -1014,9 +1335,10 @@ class UpdatesScreen extends HookConsumerWidget {
           onPressed: () => showModalBottomSheet(
             context: context,
             isScrollControlled: true,
-            shape: RoundedRectangleBorder(
-              borderRadius: KBorderRadius.rT16.radius,
-            ),
+            shape: context.theme.bottomSheetTheme.shape ??
+                RoundedRectangleBorder(
+                  borderRadius: KBorderRadius.rT16.radius,
+                ),
             clipBehavior: Clip.hardEdge,
             builder: (_) => const UpdatesFilterSheet(),
             sheetAnimationStyle: context.motionStyle,
@@ -1062,10 +1384,19 @@ class UpdatesScreen extends HookConsumerWidget {
         lastUpdated != null &&
         !(desktop && selecting) &&
         (int.tryParse(lastUpdated) ?? 0) > 0;
+    final selectionBar = selecting && !desktop
+        ? MultiChaptersActionsBottomAppBar(
+            selectedChapters: selectedChapters,
+            afterOptionSelected: () async => resetList(),
+          )
+        : null;
     final scaffold = Scaffold(
       floatingActionButton: selecting || desktop
           ? null
           : const UpdateStatusFab(),
+      floatingActionButtonLocation: einkMode && !selecting && !desktop
+          ? kEinkAboveFooterFabLocation
+          : null,
       appBar: selecting && !desktop
           ? (topBar
                 ? null
@@ -1073,6 +1404,7 @@ class UpdatesScreen extends HookConsumerWidget {
           : topBar
           ? null
           : AppBar(
+              leading: detailNavigationBackButton(context),
               title: context.usesDesktopShell
                   ? Align(
                       alignment: Alignment.centerLeft,
@@ -1087,40 +1419,65 @@ class UpdatesScreen extends HookConsumerWidget {
                   : null,
               actions: actions,
             ),
-      bottomSheet: selecting && !desktop
-          ? MultiChaptersActionsBottomAppBar(
-              selectedChapters: selectedChapters,
-              afterOptionSelected: () async => resetList(),
-            )
-          : null,
+      bottomSheet: einkMode ? null : selectionBar,
       body: Column(
         children: [
           ?selectionHeader,
           Expanded(
-            child: RefreshIndicator(
-              onRefresh: () async => resetList(),
-              child: Column(
-                children: [
-                  if (showLastUpdated) _lastUpdatedLine(context, lastUpdated),
-                  Expanded(
-                    child: _UpdatesPagedList(
-                      controller: controller,
-                      groupingMode: groupingMode,
-                      displayMode: displayMode,
-                      gridWidth: gridWidth,
-                      fixedColumns: fixedColumns,
-                      selectedChapters: selectedChapters,
-                      selectionAnchor: selectionAnchor,
-                      getGeneration: () => generation.value,
-                      screenContext: screenContext,
-                      resetList: resetList,
-                      refetchChapter: (id) => refetchChapter(ref, id),
-                      lastUpdatedAboveList: showLastUpdated,
+            child: einkMode
+                ? _UpdatesPagedList(
+                    controller: controller,
+                    groupingMode: groupingMode,
+                    displayMode: displayMode,
+                    gridWidth: gridWidth,
+                    fixedColumns: fixedColumns,
+                    selectedChapters: selectedChapters,
+                    selectionAnchor: selectionAnchor,
+                    getGeneration: () => generation.value,
+                    screenContext: screenContext,
+                    resetList: resetList,
+                    refetchChapter: (id) => refetchChapter(ref, id),
+                    lastUpdatedAboveList: showLastUpdated,
+                    pagingStyle: paging,
+                    einkMode: true,
+                    einkResetKey: Object.hash(
+                      filter,
+                      groupingMode,
+                      displayMode,
+                      refreshEpoch.value,
+                    ),
+                    einkTopBanner: showLastUpdated
+                        ? _lastUpdatedLine(context, lastUpdated)
+                        : null,
+                    einkBottomBar: selectionBar,
+                    lastSelectedChapterId: lastSelectedChapterId,
+                  )
+                : RefreshIndicator(
+                    onRefresh: () async => resetList(),
+                    child: CustomScrollView(
+                      slivers: [
+                        if (showLastUpdated)
+                          SliverToBoxAdapter(
+                            child: _lastUpdatedLine(context, lastUpdated),
+                          ),
+                        _UpdatesPagedList(
+                          controller: controller,
+                          groupingMode: groupingMode,
+                          displayMode: displayMode,
+                          gridWidth: gridWidth,
+                          fixedColumns: fixedColumns,
+                          selectedChapters: selectedChapters,
+                          selectionAnchor: selectionAnchor,
+                          getGeneration: () => generation.value,
+                          screenContext: screenContext,
+                          resetList: resetList,
+                          refetchChapter: (id) => refetchChapter(ref, id),
+                          lastUpdatedAboveList: showLastUpdated,
+                          pagingStyle: paging,
+                        ),
+                      ],
                     ),
                   ),
-                ],
-              ),
-            ),
           ),
         ],
       ),

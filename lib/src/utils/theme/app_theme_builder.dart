@@ -231,7 +231,6 @@ ThemeData buildAppTheme({required Brightness brightness}) {
     ),
   );
 }
-
 ScrollbarThemeData wideScreenScrollbarTheme(ColorScheme scheme) =>
     ScrollbarThemeData(
       thumbVisibility: const WidgetStatePropertyAll(true),
